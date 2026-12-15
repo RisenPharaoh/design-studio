@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<!-- @template name="Diagram" description="A diagram on a 1600 x 1000 board: an inline SVG of boxes and arrows in the brand's colours and type, with a title and a key; edit the nodes and links in the SVG" -->
+<helmet>
+  <link rel="stylesheet" href="{base}colors_and_type.css">
+  <style>
+    html, body { margin: 0; background: #eceae3; }
+    * { box-sizing: border-box; }
+    .canvas { display: flex; justify-content: center; padding: 48px; }
+    .board { flex: none; width: 1600px; height: 1000px; background: var(--paper); box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; padding: 64px 72px 40px; display: flex; flex-direction: column; font-family: var(--font-sans); color: var(--gray-dark); }
+    .board svg { flex: 1; width: 100%; }
+    .node rect { fill: #ffffff; stroke: var(--brand, #1f6fb2); stroke-width: 2; }
+    .node.key rect { fill: var(--brand, #1f6fb2); }
+    .node text { font-family: var(--font-display); font-weight: 500; font-size: 24px; fill: var(--gray-medium); }
+    .node.key text { fill: #ffffff; }
+    .node .sub { font-family: var(--font-sans); font-weight: 400; font-size: 16px; fill: var(--gray-dark); }
+    .link { stroke: var(--gray-medium); stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+  </style>
+</helmet>
+<div class="canvas">
+
+  <!-- Headline the display font (medium) 44 px, lh 1.25; hook for "H" (.644 em): top = 64 + round((0.625 - 0.346) x 44) = 76, height = 29, width = 28.3 / 3 -> 9.5 -->
+  <article class="board" data-screen-label="Diagram">
+    <div style="position: absolute; left: 0px; top: 76px; width: 9.5px; height: 29px; background: var(--accent, #c8963e); font-size: 44px;"></div>
+    <h1 style="font-family: var(--font-display); font-style: normal; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--gray-medium); letter-spacing: 0; margin: 0 0 8px;">How a request moves.</h1>
+    <p style="font-family: var(--font-display); font-style: italic; font-weight: 400; font-size: 18px; color: var(--gray-dark); margin: 0 0 24px;">Replace the boxes and arrows with the real steps.</p>
+    <svg viewBox="0 0 1456 700" role="img" aria-label="Diagram">
+      <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--gray-medium)"/></marker></defs>
+      <g class="node key"><rect x="0" y="260" width="260" height="120" rx="14"/><text x="130" y="318" text-anchor="middle">Guest asks</text><text class="sub" x="130" y="348" text-anchor="middle" style="fill: #ffffff;">at the desk or by phone</text></g>
+      <g class="node"><rect x="400" y="260" width="260" height="120" rx="14"/><text x="530" y="318" text-anchor="middle">Desk logs it</text><text class="sub" x="530" y="348" text-anchor="middle">room, time, owner</text></g>
+      <g class="node"><rect x="800" y="120" width="260" height="120" rx="14"/><text x="930" y="178" text-anchor="middle">Fix now</text><text class="sub" x="930" y="208" text-anchor="middle">desk or housekeeping</text></g>
+      <g class="node"><rect x="800" y="400" width="260" height="120" rx="14"/><text x="930" y="458" text-anchor="middle">Give a time</text><text class="sub" x="930" y="488" text-anchor="middle">engineering</text></g>
+      <g class="node"><rect x="1196" y="260" width="260" height="120" rx="14"/><text x="1326" y="318" text-anchor="middle">Follow up</text><text class="sub" x="1326" y="348" text-anchor="middle">before checkout</text></g>
+      <path class="link" d="M260,320 L396,320"/>
+      <path class="link" d="M660,300 C730,300 730,180 796,180"/>
+      <path class="link" d="M660,340 C730,340 730,460 796,460"/>
+      <path class="link" d="M1060,180 C1130,180 1130,300 1192,300"/>
+      <path class="link" d="M1060,460 C1130,460 1130,340 1192,340"/>
+    </svg>
+    <div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--gray-medium);"><span>Your Company</span><span>&copy; 2026 Your Company. All rights reserved.</span></div>
+  </article>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{ &quot;$preview&quot;: { &quot;width&quot;: 1700, &quot;height&quot;: 1100 } }">
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

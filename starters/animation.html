@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-preview" content="1344x784">
+<title>Animation</title>
+<!-- @template name="Animation" description="A 1280 x 720 animation on anim-stage: scenes in OM_SCENES, every motion keyed to their cues; the studio's timeline trims and speeds scenes and exports MP4 video" -->
+<link rel="stylesheet" href="{base}colors_and_type.css">
+<link rel="stylesheet" href="{base}watercolor.css">
+<style>
+  html, body { margin: 0; background: #eceae3; }
+  * { box-sizing: border-box; }
+  .wrap { padding: 32px 0; display: flex; flex-direction: column; align-items: center; }
+  #stage { flex: none; width: 1280px; height: 720px; background: var(--paper); box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; font-family: var(--font-sans); color: var(--gray-dark); }
+  #stage .abs { position: absolute; will-change: transform, opacity; }
+  @media print { .wrap { padding: 0; } #stage { box-shadow: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="stage" data-label="Animation">
+    <!-- the camera: everything in #world drifts and pushes in slowly, so no frame is ever still -->
+    <div id="world" class="abs" style="inset: 0; transform-origin: 50% 45%;">
+      <div class="wash abs" data-swatch="006" data-height="320" data-fade="soft" aria-hidden="true" id="wash"></div>
+      <!-- headline the display font (medium) 72 px, lh 1.15; hook for "R" (.569 em): top = round((0.575 - 0.346) x 72) = 16, height = round(0.656 x 72) = 47, width = 41 / 3 -> 13.5 -->
+      <div id="hook" class="abs" style="left: 0; top: 296px; width: 13.5px; height: 47px; background: var(--accent, #c8963e); font-size: 72px;"></div>
+      <h1 id="headline" class="abs" style="font-style: normal; letter-spacing: 0; left: 120px; top: 280px; margin: 0; font-family: var(--font-display); font-weight: 500; font-size: 72px; line-height: 1.15; color: var(--gray-medium);">Rise and shine.</h1>
+      <p id="tagline" class="abs" style="left: 120px; top: 380px; margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 32px; color: var(--gray-medium);">Breakfast in Vistas from 6:30 a.m.</p>
+    </div>
+    <span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span>
+    <span id="legal" class="abs" style="left: 120px; bottom: 56px; font-size: 13px; color: var(--gray-medium);">Your Company &middot; &copy; 2026 Your Company. All rights reserved.</span>
+  </div>
+</div>
+<!-- The outline: each scene's name and authored length in seconds (one line of JSON; the studio's timeline edits it). -->
+<script>window.OM_SCENES = '[{"name":"Opening","dur":2.5},{"name":"Details","dur":2.5},{"name":"Close","dur":2}]';</script>
+<script>window.OM_PLAYBACK = '{"loop":true}';</script>
+<script src="anim-stage.js"></script>
+<script>
+// Three motion helpers, and no easing outside them.
+const MOTION = { enter: AnimStage.ease.out, draw: AnimStage.ease.inOut, pop: AnimStage.ease.back };
+
+AnimStage.mount('#stage', (T, CUES, M) => {
+  // camera: a slow push-in across the whole piece
+  M.camera('#world', [{ t: 0, scale: 1.04, y: 6 }, { t: CUES.end, scale: 1, y: 0 }]);
+  // Opening: the wash blooms, the hook and headline arrive
+  M.tween('#wash', { opacity: [0, 1] }, CUES.Opening, 1.2, MOTION.draw);
+  M.tween('#hook', { opacity: [0, 1], x: [-14, 0] }, CUES.Opening + 0.6, 0.7, MOTION.enter);
+  M.tween('#headline', { opacity: [0, 1], y: [24, 0] }, CUES.Opening + 0.8, 1.0, MOTION.enter);
+  // Details: the line that says when and where
+  M.tween('#tagline', { opacity: [0, 1], y: [18, 0] }, CUES.Details + 0.2, 0.9, MOTION.enter);
+  // Close: the logo and the legal line
+  M.tween('#logo', { opacity: [0, 1], scale: [0.92, 1] }, CUES.Close, 0.8, MOTION.pop);
+  M.tween('#legal', { opacity: [0, 1] }, CUES.Close + 0.4, 0.8, MOTION.draw);
+});
+</script>
+</body>
+</html>

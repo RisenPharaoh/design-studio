@@ -1,0 +1,2454 @@
+#!/usr/bin/env python3
+"""Design Studio: a local editor for Claude Design project files.
+
+It serves the projects exported from Claude Design (claude.ai/design) on this
+computer, renders their pages with the page runtime the export already carries
+(`support.js`), and adds the editing tools around them: select an element and
+change it, edit text in place, comments, the Tweaks panel from each page's
+props, version history and undo, code view, brand check, print to PDF and
+exports. AI edits go to Claude through one of three engines (see studio_ai.py).
+
+Run:   py -3.12 studio.py            (then open http://127.0.0.1:8765)
+       py -3.12 studio.py --open     (opens the browser too)
+Import a Claude Design export:  py -3.12 studio.py --import "C:\\path\\Claude Design projects.zip"
+
+Python 3.10+, standard library only. Listens on 127.0.0.1 only.
+"""
+import argparse
+import difflib
+import html
+import io
+import json
+import mimetypes
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import studio_brand  # noqa: E402 - the house brand's own text and starter page
+
+ROOT = Path(__file__).resolve().parent
+APP_DIR = ROOT / "app"
+SETTINGS_FILE = ROOT / "studio-settings.json"
+STUDIO_DIR = ".studio"          # per-project folder for history, comments, requests
+MAX_VERSIONS = 300
+
+DEFAULT_SETTINGS = {
+    "projects_dir": "projects",
+    "port": 8765,
+    "engine": "auto",            # auto | claude-code | api | queue | codex | own-llm (the home page's Settings tab)
+    "claude_path": "",           # optional: full path to claude.exe
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "rules_files": [],           # extra rule files sent with every AI edit
+    "codex_path": "",            # optional: full path to codex.exe (or its npm codex.cmd)
+    "codex_model": "",           # empty: Codex's own default model
+    "own_llm": {},               # the owner's own model: kind, url, model, name, start, context... (studio_engines.py)
+    "show_claude_pictures": True,   # the AI is shown the open page before it works
+    "check_after_edit": True,       # ...and the page after, measured and brand-checked, to fix what it broke
+    "check_rounds": 3,              # pictures of the result at most, per message
+}
+ENGINE_CHOICES = ("auto", "claude-code", "api", "queue", "codex", "own-llm")
+
+MIME = {
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".jsx": "text/javascript; charset=utf-8", ".ts": "text/plain; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".avif": "image/avif",
+    ".woff2": "font/woff2", ".woff": "font/woff", ".otf": "font/otf", ".ttf": "font/ttf",
+    ".pdf": "application/pdf", ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".zip": "application/zip",
+}
+TEXT_EXT = {".html", ".htm", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".css", ".json", ".md", ".txt",
+            ".svg", ".xml", ".csv", ".yml", ".yaml", ".py"}
+
+_lock = threading.RLock()
+
+
+# ---------------------------------------------------------------- settings
+
+def load_settings():
+    s = dict(DEFAULT_SETTINGS)
+    if SETTINGS_FILE.exists():
+        try:
+            s.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            print("studio-settings.json could not be read:", e, file=sys.stderr)
+    return s
+
+
+def save_settings(s):
+    if s.get("_sandbox"):
+        return  # a sandbox studio (--projects) never changes the owner's settings
+    keep = {k: v for k, v in s.items() if not k.startswith("_")}   # "_port" etc. are runtime only
+    if "_engine_saved" in s:   # --engine chose the engine for this run only: the file keeps the owner's choice
+        keep["engine"] = s["_engine_saved"]
+    SETTINGS_FILE.write_text(json.dumps(keep, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def clean_setting(key, value):
+    """A setting as the Settings tab sends it, checked; a wrong one is refused with a 400 that says why."""
+    import studio_engines
+    if key == "engine":
+        if value not in ENGINE_CHOICES:
+            raise StudioError("The engine must be one of: " + ", ".join(ENGINE_CHOICES))
+    elif key == "own_llm":
+        try:
+            return studio_engines.clean_llm(value, SETTINGS.get("own_llm"))
+        except ValueError as e:
+            raise StudioError(str(e))
+    elif key in ("codex_path", "claude_path", "codex_model"):
+        if not isinstance(value, str):
+            raise StudioError(key + " must be text")
+        value = value.strip().strip('"')
+        if key == "codex_model":
+            value = studio_engines.model_name(value)
+    elif key in ("show_claude_pictures", "check_after_edit"):
+        value = bool(value)
+    elif key == "check_rounds":
+        try:
+            value = max(1, min(4, int(value)))
+        except (TypeError, ValueError):
+            raise StudioError("check_rounds must be a number from 1 to 4")
+    return value
+
+
+def after_change(project, rel):
+    """A page changed through the studio: refresh its thumbnail in the background."""
+    if rel and re.search(r"\.html?$", rel, re.I) and SETTINGS.get("_port"):
+        import studio_render
+        studio_render.thumbnail_later(SETTINGS, SETTINGS["_port"], project_root(project), project, rel)
+
+
+SETTINGS = load_settings()
+
+
+def projects_dir():
+    p = Path(SETTINGS.get("_projects_dir") or SETTINGS.get("projects_dir") or "projects")
+    if not p.is_absolute():
+        p = ROOT / p
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+# ---------------------------------------------------------------- paths
+
+class StudioError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _add_skill(root, skill_id):
+    """Copy a library skill's text into a project (skills/<name>/); the skill's folder in the project."""
+    import studio_skills
+    try:
+        return studio_skills.copy_into(skill_id, root)
+    except studio_skills.SkillError as e:
+        raise StudioError(str(e))
+
+
+def project_root(project):
+    if not project or "/" in project or "\\" in project or project in (".", ".."):
+        raise StudioError("unknown project", 404)
+    p = projects_dir() / project
+    if not p.is_dir():
+        raise StudioError("unknown project: " + project, 404)
+    return p
+
+
+def safe_path(project, rel, must_exist=True):
+    root = project_root(project).resolve()
+    rel = (rel or "").replace("\\", "/").lstrip("/")
+    p = (root / rel).resolve()
+    if p != root and root not in p.parents:
+        raise StudioError("path outside the project", 403)
+    if must_exist and not p.exists():
+        raise StudioError("not found: " + rel, 404)
+    return p
+
+
+def in_studio_dir(rel):
+    """Whether a project-relative path is inside the studio's own .studio folder (any letter case: Windows ignores it)."""
+    return any(part.lower() == STUDIO_DIR for part in Path((rel or "").replace("\\", "/")).parts)
+
+
+def file_path(project, rel, must_exist=True):
+    """safe_path for an API that works on one file: a path must be given, and it must not be a folder."""
+    if not (rel or "").strip("/\\ "):
+        raise StudioError("No file was given.")
+    p = safe_path(project, rel, must_exist=must_exist)
+    if p.is_dir():
+        raise StudioError("That is a folder, not a file: " + rel)
+    return p
+
+
+def rel_of(project, p):
+    return p.resolve().relative_to(project_root(project).resolve()).as_posix()
+
+
+def studio_path(project, *parts):
+    p = project_root(project) / STUDIO_DIR
+    for part in parts:
+        p = p / part
+    return p
+
+
+def guess_mime(p):
+    ext = p.suffix.lower()
+    if ext in MIME:
+        return MIME[ext]
+    if p.name == ".thumbnail" or ext == "":
+        try:
+            head = p.open("rb").read(12)
+        except OSError:
+            head = b""
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp"
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return "image/png"
+        if head[:2] == b"\xff\xd8":
+            return "image/jpeg"
+    return mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+
+
+def read_text(p):
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def replace_file(tmp, dst):
+    """os.replace, retried briefly: on Windows it fails while another thread has the target open."""
+    for i in range(20):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
+def write_text(p, text):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + "." + uuid.uuid4().hex[:6] + ".studio-tmp")   # unique: two saves at once never share one
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    replace_file(tmp, p)
+
+
+def mtime_of(p):
+    try:
+        return p.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+# ---------------------------------------------------------------- projects and files
+
+def list_projects():
+    out = []
+    index = _ds_index()
+    for d in sorted(projects_dir().iterdir(), key=lambda x: x.name.lower()):
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        pages = []
+        for p in d.rglob("*.html"):
+            if STUDIO_DIR in p.parts or p.relative_to(d).parts[0] == "skills":   # skills/: a skill's text, not designs
+                continue
+            pages.append(p)
+        meta = {}
+        mf = d / STUDIO_DIR / "project.json"
+        if mf.exists():
+            try:
+                meta = json.loads(mf.read_text(encoding="utf-8"))
+            except ValueError:
+                meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        thumb = ".thumbnail" if (d / ".thumbnail").exists() else ""
+        if not thumb:
+            for p in sorted(d.rglob(".thumbnail")):
+                if STUDIO_DIR not in p.parts:
+                    thumb = p.relative_to(d).as_posix()
+                    break
+        newest = max((mtime_of(p) for p in pages), default=mtime_of(d))
+        # The project's main page: its newest design (not a print copy or the design system's own files),
+        # named on the home page for "Untitled" projects and pictured when the project has no cover.
+        designs = [p for p in pages if "_ds" not in p.relative_to(d).parts
+                   and not re.search(r"-print(-[0-9a-z]{6,7})?\.(dc\.)?html?$", p.name)]
+        main = max(designs, key=mtime_of, default=None)
+        main_rel = main.relative_to(d).as_posix() if main else ""
+        # the design system it uses (imported projects carry a copy in _ds/; projects made here name it in project.json)
+        uses = ""
+        if not (d / "_ds_manifest.json").exists() and ((d / "_ds").is_dir() or meta.get("designSystem")):
+            try:
+                uses = design_system_for(d.name, index)[0] or ""
+            except Exception:   # a hand-edited file must never empty the home page
+                uses = ""
+        out.append({
+            "mainPage": main_rel,
+            "mainThumb": bool(main_rel) and (d / STUDIO_DIR / "thumbs" / (main_rel + ".png")).is_file(),
+            "id": d.name,
+            "title": str(meta.get("title") or "") or re.sub(r"\s+[0-9a-f]{8}-[0-9a-f]{4}$", "", d.name),
+            "pages": len(pages),
+            "thumbnail": thumb,
+            "isDesignSystem": (d / "_ds_manifest.json").exists(),
+            # Organizing: a home-page group (a design system is always in "Design system") and an archive flag;
+            # read leniently, since project.json may have been edited by hand
+            "group": "Design system" if (d / "_ds_manifest.json").exists() else str(meta.get("group") or ""),
+            "archived": _flag_lenient(meta.get("archived")),
+            "favorite": _flag_lenient(meta.get("favorite")),
+            "viewed": meta.get("viewed") if isinstance(meta.get("viewed"), (int, float)) else 0,
+            "designSystem": uses,
+            "dsCopy": (d / "_ds").is_dir(),   # a copy of its system to build new pages on (the library has none)
+            "modified": newest,
+        })
+    return out
+
+
+def tree(project):
+    root = project_root(project)
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted([n for n in dirnames if n != STUDIO_DIR and not n.endswith(".studio-tmp")],
+                             key=str.lower)
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        if rel_dir == ".":
+            rel_dir = ""
+        for n in sorted(filenames, key=str.lower):
+            if n.endswith(".studio-tmp"):
+                continue
+            p = Path(dirpath) / n
+            st = p.stat()
+            out.append({"path": (rel_dir + "/" + n) if rel_dir else n,
+                        "size": st.st_size, "mtime": st.st_mtime})
+    return out
+
+
+# ---------------------------------------------------------------- history
+
+def history_dir(project, rel):
+    # safe_path keeps the path inside the project, so "../" cannot reach outside .studio/history
+    # (a folder's path is allowed: renaming a folder moves the history of everything in it)
+    if not (rel or "").strip("/\\ "):
+        raise StudioError("No file was given.")
+    p = safe_path(project, rel, must_exist=False)
+    return studio_path(project, "history", *rel_of(project, p).split("/"))
+
+
+def history_index(project, rel):
+    f = history_dir(project, rel) / "index.json"
+    if f.exists():
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            return []
+    return []
+
+
+def snapshot(project, rel, label, kind=None):
+    """Copy the file as it is now into its history. Returns the version id, or None.
+    kind "redo" marks a version made by Undo (Redo restores it; Undo skips it)."""
+    p = file_path(project, rel, must_exist=False)
+    if not p.exists():
+        return None
+    with _lock:
+        d = history_dir(project, rel)
+        d.mkdir(parents=True, exist_ok=True)
+        vid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        shutil.copy2(p, d / (vid + ".snap"))
+        idx = history_index(project, rel)
+        if kind not in ("redo", "redone"):
+            # A new change after some undos: the old redo points no longer apply to this line of work.
+            for v in [v for v in idx if v.get("kind") == "redo"]:
+                v["kind"] = "old-redo"
+        entry = {"id": vid, "label": label or "Saved", "time": time.time(), "size": p.stat().st_size}
+        if kind:
+            entry["kind"] = kind
+        idx.append(entry)
+        while len(idx) > MAX_VERSIONS:
+            old = idx.pop(0)
+            for ext in (".snap", ".png"):   # the version and its History picture
+                try:
+                    (d / (old["id"] + ext)).unlink()
+                except OSError:
+                    pass
+        save_json(d / "index.json", idx)   # atomic: a crash mid-write cannot empty the history
+        return vid
+
+
+def snapshot_content(project, rel, content, label):
+    """Keep `content` as a version of `rel` (used when Claude has already changed the file)."""
+    file_path(project, rel, must_exist=False)
+    with _lock:
+        d = history_dir(project, rel)
+        d.mkdir(parents=True, exist_ok=True)
+        vid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        with open(d / (vid + ".snap"), "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+        idx = history_index(project, rel)
+        for v in idx:   # Claude's change is a new change: earlier redo points no longer apply, as in snapshot()
+            if v.get("kind") == "redo":
+                v["kind"] = "old-redo"
+        idx.append({"id": vid, "label": label or "Saved", "time": time.time(), "size": len(content.encode("utf-8"))})
+        while len(idx) > MAX_VERSIONS:   # drop the oldest version, its file and picture, as snapshot() does
+            old = idx.pop(0)
+            for ext in (".snap", ".png"):
+                try:
+                    (d / (old["id"] + ext)).unlink()
+                except OSError:
+                    pass
+        save_json(d / "index.json", idx)
+        return vid
+
+
+def save_upload(project, folder, name, stream, length):
+    """Write an uploaded file into the project (default folder: uploads/). Never overwrites."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(name or "file").name).strip(" .") or "file"
+    if len(name) > 120:   # Windows paths have a length limit; keep the extension
+        stem, dot, ext = name.rpartition(".")
+        name = (stem[:110].rstrip(" .") + "." + ext[:9]) if dot and len(ext) < 10 else name[:120].rstrip(" .")
+    folder = (folder or "uploads").strip("/\\")
+    if in_studio_dir(folder):
+        raise StudioError("cannot upload into .studio", 403)
+    d = safe_path(project, folder, must_exist=False)
+    if d.exists() and not d.is_dir():
+        raise StudioError("That is a file, not a folder: " + folder)
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / name
+    stem, suffix = target.stem, target.suffix
+    n = 2
+    while target.exists():
+        target = d / ("%s (%d)%s" % (stem, n, suffix))
+        n += 1
+    tmp = target.with_name(target.name + ".studio-tmp")
+    left = length
+    with open(tmp, "wb") as f:
+        while left > 0:
+            chunk = stream.read(min(1024 * 1024, left))
+            if not chunk:
+                break
+            f.write(chunk)
+            left -= len(chunk)
+    if left:
+        tmp.unlink()
+        raise StudioError("the upload was cut off")
+    os.replace(tmp, target)
+    return {"path": rel_of(project, target), "size": length}
+
+
+def save_file(project, rel, content, label, base_mtime=None):
+    p = file_path(project, rel, must_exist=False)
+    with _lock:
+        if base_mtime and p.exists() and str(mtime_of(p)) != str(base_mtime):
+            raise StudioError("The file changed on disk since it was opened. Reload it first.", 409)
+        if p.exists() and read_text(p) == content:
+            return {"mtime": str(mtime_of(p)), "unchanged": True}
+        # The editor sees "\n" line ends (files are read with universal newlines); a file that used
+        # Windows "\r\n" line ends keeps them.
+        if p.exists() and "\r\n" not in content and b"\r\n" in p.read_bytes()[:65536]:
+            content = content.replace("\n", "\r\n")
+        snapshot(project, rel, "Before: " + (label or "save"))
+        write_text(p, content)
+    after_change(project, rel)
+    return {"mtime": str(mtime_of(p))}
+
+
+def version_text(project, rel, vid):
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", vid or ""):
+        raise StudioError("bad version id")
+    f = history_dir(project, rel) / (vid + ".snap")
+    if not f.exists():
+        raise StudioError("version not found", 404)
+    return f.read_bytes().decode("utf-8", errors="replace")   # keeps "\r\n", so Restore keeps a version's line ends
+
+
+def restore(project, rel, vid):
+    text = version_text(project, rel, vid)
+    return save_file(project, rel, text, "restore " + vid)
+
+
+def _take_version(project, rel, wanted_kind, new_kind, new_label):
+    """Restore the newest version of one kind ("undo" steps or "redo" points), keeping the
+    current file as a version of the other kind, so Undo and Redo step instead of swapping."""
+    p = file_path(project, rel, must_exist=False)
+    with _lock:   # all of it: two quick Undo clicks must not both pick the same version
+        idx = history_index(project, rel)
+        if wanted_kind == "redo":
+            pick = [v for v in idx if v.get("kind") == "redo"]
+        else:
+            pick = [v for v in idx if v.get("kind") not in ("redo", "old-redo")]
+        if not pick:
+            raise StudioError("Nothing to %s for this file." % ("redo" if wanted_kind == "redo" else "undo"))
+        last = pick[-1]
+        snap = history_dir(project, rel) / (last["id"] + ".snap")
+        if not snap.is_file():
+            raise StudioError("version not found", 404)
+        data = snap.read_bytes()   # the version exactly as kept: its line ends and bytes, not a re-encoding
+        snapshot(project, rel, new_label, kind=new_kind)
+        tmp = p.with_name(p.name + "." + uuid.uuid4().hex[:6] + ".studio-tmp")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(data)
+        replace_file(tmp, p)
+        idx = [v for v in history_index(project, rel) if v["id"] != last["id"]]
+        save_json(history_dir(project, rel) / "index.json", idx)
+        try:
+            snap.unlink()
+        except OSError:
+            pass
+    after_change(project, rel)
+    return {"mtime": str(mtime_of(p)), "restored": last}
+
+
+def undo(project, rel):
+    # The redo point is labelled with the change it takes back.
+    idx = [v for v in history_index(project, rel) if v.get("kind") not in ("redo", "old-redo")]
+    label = idx[-1]["label"].replace("Before: ", "").replace("Before Claude: ", "Claude: ") if idx else ""
+    return _take_version(project, rel, "undo", "redo", "Redo: " + label)
+
+
+def redo(project, rel):
+    idx = [v for v in history_index(project, rel) if v.get("kind") == "redo"]
+    label = idx[-1]["label"].replace("Redo: ", "") if idx else ""
+    return _take_version(project, rel, "redo", "redone", "Before: " + label + " (redone)")
+
+
+def diff(project, rel, vid):
+    old = version_text(project, rel, vid).splitlines(keepends=True)
+    new = read_text(file_path(project, rel)).splitlines(keepends=True)
+    return "".join(difflib.unified_diff(old, new, "version " + vid, "current", n=2))
+
+
+# ---------------------------------------------------------------- file operations
+
+def duplicate(project, rel, new_rel=None):
+    if not (rel or "").strip("/\\ "):
+        raise StudioError("No file was given.")
+    src = safe_path(project, rel)
+    if not new_rel:
+        stem, suffix = src.name, ""
+        m = re.match(r"^(.*?)((?:\.dc)?\.html?)$", src.name)
+        if m:
+            stem, suffix = m.group(1), m.group(2)
+        n = 2
+        while True:
+            cand = src.with_name(f"{stem}-v{n}{suffix}")
+            if not cand.exists():
+                break
+            n += 1
+        dst = cand
+    else:
+        dst = safe_path(project, new_rel, must_exist=False)
+        if dst.exists():
+            raise StudioError("A file with that name already exists.")
+    if src.is_dir():
+        shutil.copytree(src, dst)
+    else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    _move_sections(project, rel_of(project, src), rel_of(project, dst), copy=True)   # the copy sits beside its original
+    return {"path": rel_of(project, dst)}
+
+
+def rename(project, rel, new_rel):
+    if not (rel or "").strip("/\\ "):
+        raise StudioError("No file was given.")
+    src = safe_path(project, rel)
+    if not (new_rel or "").strip("/\\ ") or in_studio_dir(new_rel):
+        raise StudioError("Give it a new name.")
+    dst = safe_path(project, new_rel, must_exist=False)
+    # Windows reports an existing file's own spelling, so compare with the name as typed.
+    new_name = Path(new_rel.replace("\\", "/").rstrip("/")).name
+    case_only = dst.exists() and os.path.samefile(src, dst) and src.name != new_name
+    if case_only:
+        dst = dst.with_name(new_name)
+    elif dst.exists():
+        raise StudioError("A file with that name already exists.")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    old_h = history_dir(project, rel)
+    old_norm = rel_of(project, src)
+    if case_only:   # Windows sees "Menu.html" and "menu.html" as one file: go through a temporary name
+        tmp = src.with_name(src.name + ".rename-" + uuid.uuid4().hex[:6])
+        os.replace(src, tmp)
+        os.replace(tmp, dst)
+    else:
+        os.replace(src, dst)
+    new_h = history_dir(project, new_rel)
+    if old_h.exists() and not case_only:
+        if new_h.exists():   # left by a file once at the new name: set it aside, so this file keeps its own
+            aside = studio_path(project, "trash", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4], ".history", *rel_of(project, dst).split("/"))
+            aside.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(new_h, aside)
+        new_h.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(old_h, new_h)
+    _move_sections(project, old_norm, rel_of(project, dst))   # its section on the project page goes with it
+    try:
+        import studio_ai
+        studio_ai.move_author(project_root(project), old_norm, rel_of(project, dst))   # and the record of who made it
+    except Exception:  # noqa: BLE001
+        pass
+    return {"path": rel_of(project, dst)}
+
+
+def delete(project, rel):
+    if not (rel or "").strip("/\\ "):
+        raise StudioError("No file was given.")
+    src = safe_path(project, rel)
+    if src == project_root(project).resolve():
+        raise StudioError("The project itself is deleted from the home page.")
+    # One folder per delete, so deleting the same name twice in a second keeps both copies.
+    trash = studio_path(project, "trash", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4])
+    srel = rel_of(project, src)
+    dst = trash / srel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    hist = history_dir(project, rel)
+    os.replace(src, dst)
+    # Its history goes with it (trash/<when>/.history/...), so a new file given the same name starts afresh.
+    if hist.exists():
+        keep = trash / ".history" / srel
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(hist, keep)
+    _move_sections(project, srel)
+    return {"trashed": rel_of(project, dst)}
+
+
+# ---------------------------------------------------------------- props (Tweaks) and EDITMODE
+
+PROPS_RE = re.compile(r"""(<script\b[^>]*\bdata-dc-script\b[^>]*?\bdata-props=)(["'])(.*?)\2""", re.S | re.I)
+EDITMODE_RE = re.compile(r"/\*EDITMODE-BEGIN\*/([\s\S]*?)/\*EDITMODE-END\*/")
+
+
+def read_props(text):
+    m = PROPS_RE.search(text)
+    if not m:
+        return None
+    try:
+        return json.loads(html.unescape(m.group(3)))
+    except ValueError:
+        return None
+
+
+def write_prop_defaults(project, rel, values):
+    p = file_path(project, rel)
+    text = read_text(p)
+    m = PROPS_RE.search(text)
+    if not m:
+        raise StudioError("This page has no props to save.")
+    meta = json.loads(html.unescape(m.group(3)))
+    for k, v in (values or {}).items():
+        if k in meta and isinstance(meta[k], dict):
+            meta[k]["default"] = v
+    raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+    enc = raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    enc = enc.replace('"', "&quot;") if m.group(2) == '"' else enc.replace("'", "&#39;")
+    new_text = text[:m.start(3)] + enc + text[m.end(3):]
+    return save_file(project, rel, new_text, "Tweaks saved as defaults")
+
+
+def write_editmode(project, rel, edits):
+    p = file_path(project, rel)
+    text = read_text(p)
+    m = EDITMODE_RE.search(text)
+    if not m:
+        raise StudioError("This page has no EDITMODE block.")
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        raise StudioError("The EDITMODE block is not plain JSON; edit it in the code view.")
+    data.update(edits or {})
+    body = json.dumps(data, indent=2, ensure_ascii=False)
+    new_text = text[:m.start(1)] + body + text[m.end(1):]
+    return save_file(project, rel, new_text, "Page tweaks saved")
+
+
+# ---------------------------------------------------------------- comments and requests
+
+def load_json(path, default):
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            return default
+    return default
+
+
+def save_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + "." + uuid.uuid4().hex[:6] + ".studio-tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    replace_file(tmp, path)
+
+
+def comments_file(project):
+    return studio_path(project, "comments.json")
+
+
+def list_requests(project):
+    import studio_ai
+    d = studio_path(project, "requests")
+    out = []
+    if d.exists():
+        for f in sorted(d.glob("*.json")):
+            if f.name.endswith(".files.json"):
+                continue
+            r = load_json(f, None)
+            if r and r.get("id"):
+                out.append(studio_ai.view_request(d.parent.parent, r))
+    return out
+
+
+# ---------------------------------------------------------------- design system cards
+
+def manifest(project):
+    root = project_root(project)
+    cands = [root / "_ds_manifest.json"] + sorted(root.glob("_ds/*/_ds_manifest.json"))
+    for f in cands:
+        if f.exists():
+            data = load_json(f, {})
+            base = f.parent.relative_to(root).as_posix()
+            base = "" if base == "." else base + "/"
+            cards = []
+            for c in data.get("cards", []):
+                if c.get("path"):
+                    cards.append({**c, "path": base + c["path"].lstrip("./")})
+            templates = []
+            # Claude Design's .dc.html templates, and plain .html ones (3D, animation) that carry an @template line
+            for t in sorted(root.glob(base + "templates/*/*.html")):
+                if re.search(r"-print-[0-9a-z]{6,7}\.dc\.html$", t.name):
+                    continue
+                head = read_text(t)[:4000]
+                tm = re.search(r'@template\s+name="([^"]*)"(?:\s+description="([^"]*)")?', head)
+                if not t.name.endswith(".dc.html") and not tm:
+                    continue
+                templates.append({"path": t.relative_to(root).as_posix(),
+                                  "name": tm.group(1) if tm else t.stem,
+                                  "description": html.unescape(tm.group(2)) if tm and tm.group(2) else ""})
+            return {"manifest": base + "_ds_manifest.json", "name": data.get("name", ""),
+                    "cards": cards, "templates": templates}
+    return {"manifest": "", "cards": [], "templates": []}
+
+
+# ---------------------------------------------------------------- brand check
+
+def brand_check(project, rel, faithful=False):
+    import importlib.util
+    import studio_ai
+    if not studio_ai.house_project(project_root(project)) or not studio_brand.AUDIT_TOOL:
+        return {"file": rel, "mode": "faithful" if faithful else "brand guide", "problems": [],
+                "note": studio_brand.NOT_HOUSE_CHECK}
+    tool = ROOT / studio_brand.AUDIT_TOOL
+    if not tool.exists():
+        raise StudioError("%s is missing." % studio_brand.AUDIT_TOOL)
+    spec = importlib.util.spec_from_file_location("brand_audit", tool)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    p = file_path(project, rel)
+    problems = mod.audit(p, faithful)
+    return {"file": rel, "mode": "faithful" if faithful else "brand guide", "problems": problems}
+
+
+# ---------------------------------------------------------------- exports
+
+def open_page_window(project, rel, query=None):
+    """Open a page full size in its own window (Edge or Chrome in app mode, as the studio itself opens), to use it
+    rather than edit it: a planner, a form, a tool. Only the project's own pages; query is a plain ?key=value list.
+    STUDIO_NO_WINDOWS (the tests) makes it say what it would open instead."""
+    import subprocess
+    import studio_render
+    p = file_path(project, rel)
+    if p.suffix.lower() not in (".html", ".htm"):
+        raise StudioError("Only a page opens in its own window.")
+    rel = rel_of(project, p)
+    url = "http://127.0.0.1:%d/p/%s/%s" % (SETTINGS["_port"], quote(project), "/".join(quote(x) for x in rel.split("/")))
+    if query:
+        if not re.fullmatch(r"\??[\w.\-]+=[\w.\-%]*(&[\w.\-]+=[\w.\-%]*)*", str(query)):
+            raise StudioError("That query cannot go on a page address.")
+        url += "?" + str(query).lstrip("?")
+    if os.environ.get("STUDIO_NO_WINDOWS"):
+        return {"opened": False, "url": url, "dry": True}
+    b = studio_render.find_browser(SETTINGS)
+    if not b:
+        return {"opened": False, "url": url}
+    subprocess.Popen([b, "--app=" + url, "--window-size=1500,950"], close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"opened": True, "url": url}
+
+
+def export_zip(project):
+    root = project_root(project)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(root.rglob("*")):
+            if f.is_file() and STUDIO_DIR not in f.relative_to(root).parts and not f.name.endswith(".studio-tmp"):
+                z.write(f, "project/" + f.relative_to(root).as_posix())
+    return buf.getvalue()
+
+
+def _data_uri(p):
+    import base64
+    return "data:" + guess_mime(p).split(";")[0] + ";base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+
+
+def _is_local(url):
+    return url and not re.match(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", url, re.I)
+
+
+def _resolve(base_dir, url, root):
+    url = unquote(url.split("#")[0].split("?")[0])
+    p = (base_dir / url).resolve()
+    if p != root and root not in p.parents:
+        return None
+    return p if p.is_file() else None
+
+
+def _inline_css(css, css_dir, root, seen):
+    def imp(m):
+        url = m.group(2) or m.group(3)
+        if not _is_local(url):
+            return m.group(0)
+        p = _resolve(css_dir, url, root)
+        if not p or p in seen:
+            return ""
+        seen.add(p)
+        return _inline_css(read_text(p), p.parent, root, seen)
+    css = re.sub(r"""@import\s+(?:url\()?\s*(?:(["'])(.*?)\1|([^\s;)]+))\s*\)?[^;]*;""", imp, css)
+
+    def url(m):
+        u = m.group(2)
+        if not _is_local(u) or u.startswith("data:"):
+            return m.group(0)
+        p = _resolve(css_dir, u, root)
+        return "url(\"" + _data_uri(p) + "\")" if p else m.group(0)
+    return re.sub(r"""url\(\s*(["']?)([^"')]+)\1\s*\)""", url, css)
+
+
+def _script_tag(js, attrs=""):
+    return "<script" + (" " + attrs if attrs else "") + ">\n" + js.replace("</script", "<\\/script") + "\n</script>"
+
+
+def export_standalone(project, rel):
+    """One HTML file with local scripts, styles, fonts and images inlined.
+    React still loads from unpkg (as the page does), so opening it needs internet."""
+    root = project_root(project).resolve()
+    page = file_path(project, rel)
+    base_dir = page.parent
+    text = read_text(page)
+    seen = set()
+
+    def ds_base(js, js_dir):
+        bm = re.search(r"""const\s+base\s*=\s*['"]([^'"]*)['"]""", js)
+        lm = re.search(r"for\s*\(const\s+p\s+of\s+(\[[^\]]*\])", js)
+        if not bm or not lm:
+            return None
+        ds_dir = (js_dir / bm.group(1)).resolve()
+        parts = []
+        try:
+            css_files = json.loads(lm.group(1).replace("'", '"'))
+        except ValueError:
+            return None
+        for c in css_files:
+            p = _resolve(ds_dir, c, root)
+            if p:
+                parts.append("<style>\n" + _inline_css(read_text(p), p.parent, root, seen) + "\n</style>")
+        b = _resolve(ds_dir, "_ds_bundle.js", root)
+        if b:
+            parts.append(_script_tag(read_text(b)))
+        return "\n".join(parts)
+
+    def script(m):
+        src = m.group(2)
+        if not _is_local(src):
+            return m.group(0)
+        p = _resolve(base_dir, src, root)
+        if not p:
+            return m.group(0)
+        js = read_text(p)
+        if p.name == "ds-base.js":
+            out = ds_base(js, p.parent)
+            if out is not None:
+                return out
+        # Keep the tag's other attributes: type="text/babel" (JSX), type="module", data-*.
+        opening = m.group(0)[:m.group(0).index(">")]
+        attrs = re.sub(r"""\s+src=(["'])[^"']*\1""", "", opening[len("<script"):], flags=re.I).strip()
+        return _script_tag(js, attrs)
+    text = re.sub(r"""<script\b[^>]*?\bsrc=(["'])([^"']+)\1[^>]*>\s*</script>""", script, text, flags=re.I)
+
+    def link(m):
+        tag = m.group(0)
+        if not re.search(r"""rel=["']?stylesheet""", tag, re.I):
+            return tag
+        hm = re.search(r"""href=(["'])([^"']+)\1""", tag, re.I)
+        if not hm or not _is_local(hm.group(2)):
+            return tag
+        p = _resolve(base_dir, hm.group(2), root)
+        if not p:
+            return tag
+        return "<style>\n" + _inline_css(read_text(p), p.parent, root, seen) + "\n</style>"
+    text = re.sub(r"<link\b[^>]*>", link, text, flags=re.I)
+
+    def img(m):
+        u = m.group(3)
+        if not _is_local(u) or u.startswith("data:") or "{{" in u:
+            return m.group(0)
+        p = _resolve(base_dir, u, root)
+        return m.group(1) + m.group(2) + _data_uri(p) + m.group(2) if p else m.group(0)
+    text = re.sub(r"""(<(?:img|source|image)\b[^>]*?\b(?:src|href)=)(["'])([^"']+)\2""", img, text, flags=re.I)
+
+    def style_url(m):
+        u = m.group(2)
+        if not _is_local(u) or u.startswith("data:") or "{{" in u:
+            return m.group(0)
+        p = _resolve(base_dir, u, root)
+        return "url(\"" + _data_uri(p) + "\")" if p else m.group(0)
+    text = re.sub(r"""url\(\s*(["']?)([^"')]+)\1\s*\)""", style_url, text)
+    # photos dropped into image slots live in a file beside the page: carry them inside the one file
+    slots = base_dir / ".studio-image-slots.state.json"
+    if "image-slot" in text and slots.is_file():
+        tag = "<script>window.__studioImageSlots = %s;</script>" % read_text(slots).replace("</", "<\\/")
+        text = re.sub(r"<head[^>]*>", lambda m: m.group(0) + "\n" + tag, text, count=1, flags=re.I)
+    return text
+
+
+def deck_notes(text):
+    """The speaker notes of a deck-stage deck, one per slide that is shown (skipped slides left out), or None."""
+    m = re.search(r"<deck-stage\b[^>]*>", text, re.I)
+    if not m:
+        return None
+    end = re.search(r"</deck-stage\s*>", text[m.end():], re.I)
+    body = text[m.end(): m.end() + end.start()] if end else text[m.end():]
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    notes, depth = [], 0
+    for t in re.finditer(r"<(/?)section\b([^>]*)>", body, re.I):
+        if not t.group(1):
+            if depth == 0 and not re.search(r"\sdata-deck-skip\b", t.group(2), re.I):
+                nm = re.search(r"""\sdata-speaker-notes=(?:"([^"]*)"|'([^']*)')""", t.group(2), re.I)
+                notes.append(html.unescape((nm.group(1) if nm.group(1) is not None else nm.group(2))) if nm else "")
+            depth += 1
+        elif depth:
+            depth -= 1
+    return notes
+
+
+def _pptx_image_bytes(project, src):
+    """The bytes of an image the page showed: a data: address, or a file of a project served at /p/<project>/…."""
+    import base64
+    if src.startswith("data:"):
+        head, _, data = src.partition(",")
+        return base64.b64decode(data) if ";base64" in head else unquote(data).encode("latin-1")
+    m = re.match(r"^/p/([^/]+)/(.+?)(?:[?#].*)?$", src)
+    if not m:
+        return None
+    try:
+        return safe_path(unquote(m.group(1)), "/".join(unquote(p) for p in m.group(2).split("/"))).read_bytes()
+    except (StudioError, OSError):
+        return None
+
+
+def export_pptx(project, rel, editable=False, fonts="brand"):
+    """Every page of the document as a slide in a PowerPoint file; a deck's speaker notes go in the notes.
+    Pictures: each slide one exact picture. Editable: each slide's text as PowerPoint text boxes and its plain images
+    as pictures, over a picture of the rest (fonts "web" swaps the brand fonts for Arial and Georgia first)."""
+    import tempfile
+    import studio_pptx
+    import studio_render
+    page = file_path(project, rel)
+    notes = deck_notes(read_text(page))
+    with tempfile.TemporaryDirectory(prefix="ds-pptx-") as tmp:
+        overlays = None
+        if editable:
+            caps = studio_render.pptx_capture(SETTINGS, SETTINGS["_port"], project, rel, tmp, fonts=fonts)
+            pages = [(c["png"], c["w"], c["h"]) for c in caps]
+            overlays = []
+            for c in caps:
+                imgs = []
+                for im in c.get("images") or []:
+                    data = _pptx_image_bytes(project, im.get("src", ""))
+                    if data and data[:4] in (b"\x89PNG", b"GIF8") or (data and data[:2] == b"\xff\xd8"):
+                        imgs.append(dict(im, data=data))
+                overlays.append({"texts": c.get("texts") or [], "images": imgs})
+        else:
+            pages = studio_render.page_images(SETTINGS, SETTINGS["_port"], project, rel, tmp)
+        if not pages:
+            raise StudioError("This page has no pages to put on slides.")
+        out = Path(tmp) / "slides.pptx"
+        studio_pptx.build_pptx(pages, out, title=Path(rel).stem.replace(".dc", ""),
+                               notes=notes if notes and len(notes) == len(pages) else None, overlays=overlays)
+        return out.read_bytes(), len(pages)
+
+
+def export_handoff(project, rel):
+    """A package for building the design in code (Claude Design's "Handoff to Claude Code"): the page and the
+    project's assets as they are, a picture of each page, and HANDOFF.md, which tells Claude Code (or a developer)
+    what the design is, its pages and sizes, its colour tokens and fonts, the components it uses and its notes."""
+    import io
+    import tempfile
+    import zipfile
+    import studio_kinds
+    import studio_render
+    root = project_root(project)
+    page = file_path(project, rel)
+    text = read_text(page)
+    stem = Path(rel).name.replace(".dc.html", "").replace(".html", "")
+    buf = io.BytesIO()
+    with tempfile.TemporaryDirectory(prefix="ds-handoff-") as tmp:
+        info = studio_render.measure(SETTINGS, SETTINGS["_port"], project, rel) or {}
+        shots = studio_render.page_images(SETTINGS, SETTINGS["_port"], project, rel, tmp, scale=1.0)
+        tokens, fonts = [], set()
+        for css in sorted(root.glob("_ds/*/colors_and_type.css")) + [p for p in [root / "colors_and_type.css"] if p.is_file()]:
+            src = read_text(css)
+            tokens += re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", src)
+            fonts |= set(re.findall(r"font-family\s*:\s*['\"]([^'\"]+)['\"]", src))
+        comps = [c for c in sorted({c for k in studio_kinds.KINDS for c in k.get("components") or []}) if c in text]
+        notes = deck_notes(text) or []
+        lines = ["# Handoff: %s" % stem, "",
+                 "A design made in Design Studio%s, to be built in code. Open `%s` in a browser to see it"
+                 " working; `screens/` holds a picture of each page. The HTML is the reference for layout, type, colour and copy:"
+                 " rebuild it in the target stack with the same tokens, fonts and spacing, and keep the copy exactly." % (studio_brand.HANDOFF_FOR, rel), "",
+                 "## Pages", ""]
+        for i, pg in enumerate(info.get("pages") or [], 1):
+            paper, _ = studio_render.paper_of(pg["w"], pg["h"])
+            lines.append("- Page %d: %d × %d px%s · `screens/%s %02d.png`" % (i, pg["w"], pg["h"], " (%s)" % paper if paper else "", stem, i))
+        if not info.get("pages"):
+            lines.append("- One scrolling page; see `screens/`.")
+        if tokens:
+            lines += ["", "## Design tokens (CSS custom properties)", "", "| Token | Value |", "|---|---|"]
+            seen = set()
+            for k, v in tokens:
+                if k not in seen:
+                    seen.add(k)
+                    lines.append("| `%s` | `%s` |" % (k, v.strip()))
+        if fonts:
+            lines += ["", "## Fonts", "", "The brand fonts are in `_ds/*/fonts/` (" + ", ".join(sorted(fonts)) + "); use them as web fonts, or the licensed"
+                      " copies the brand provides."]
+        if comps:
+            lines += ["", "## Components the page is built on", ""] + ["- `%s` (its usage notes are at the top of the file)" % c for c in comps]
+        if any(notes):
+            lines += ["", "## Speaker notes", ""] + ["%d. %s" % (i, n or "(none)") for i, n in enumerate(notes, 1)]
+        lines += ["", "## Brand rules", "", studio_brand.HANDOFF_RULES]
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for p in root.rglob("*"):
+                if not p.is_file() or STUDIO_DIR in p.relative_to(root).parts:
+                    continue
+                r = p.relative_to(root).as_posix()
+                if p.suffix.lower() in (".html", ".htm") and r != rel_of(project, page):
+                    continue   # other pages of the project stay out; their assets come along
+                z.write(p, stem + "/" + r)
+            for png, w, h in shots:
+                z.write(png, "%s/screens/%s %s.png" % (stem, stem, png.stem.split("-")[-1]))
+            z.writestr(stem + "/HANDOFF.md", "\n".join(lines) + "\n")
+    return buf.getvalue()
+
+
+def export_png(project, rel, scale=1.0):
+    """Every page (slide, screen, social post…) as a PNG, zipped: scale 1 is exact pixels (for posting),
+    2 or 3 is sharper for print and retina screens."""
+    import io
+    import tempfile
+    import zipfile
+    import studio_render
+    file_path(project, rel)
+    stem = Path(rel).name.replace(".dc.html", "").replace(".html", "")
+    buf = io.BytesIO()
+    with tempfile.TemporaryDirectory(prefix="ds-png-") as tmp:
+        pages = studio_render.page_images(SETTINGS, SETTINGS["_port"], project, rel, tmp, scale=scale)
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for i, (png, w, h) in enumerate(pages, 1):
+                tag = "" if scale == 1 else " @%gx" % scale
+                z.write(png, "%s %02d (%d x %d)%s.png" % (stem, i, w, h, tag))
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- review states (as in Claude Design's Design System tab)
+
+REVIEW_STATES = ("approved", "needs-review", "changes-requested")
+
+
+def reviews_file(project):
+    return studio_path(project, "reviews.json")
+
+
+def set_review(project, rel, status, note=""):
+    file_path(project, rel)
+    data = load_json(reviews_file(project), {})
+    if status in REVIEW_STATES:
+        data[rel] = {"status": status, "updated": time.time(), "note": note or data.get(rel, {}).get("note", "")}
+    else:
+        data.pop(rel, None)
+    save_json(reviews_file(project), data)
+    return data
+
+
+# ---------------------------------------------------------------- projects: new, duplicate, rename, delete
+
+DS_FILES = ("colors_and_type.css", "styles.css", "watercolor.css", "_ds_bundle.js", "_ds_manifest.json",
+            "_adherence.oxlintrc.json", "README.md", "CLAUDE.md", "SKILL.md") + studio_brand.DS_FILES
+
+
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {"COM%d" % i for i in range(1, 10)} | {"LPT%d" % i for i in range(1, 10)}
+
+
+def _safe_name(name):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (name or "").strip()).strip(" .")
+    if not name or name.startswith("."):
+        raise StudioError("Give it a name.")
+    name = name[:80].rstrip(" .")
+    if name.split(".")[0].strip().upper() in WINDOWS_RESERVED:
+        raise StudioError("Windows keeps the name %s for itself; choose another." % name)
+    return name
+
+
+def _newest_support(ds_root):
+    """The Claude Design page runtime (support.js) a .dc.html page needs: the system's own, else another design
+    system's (it is the same runtime for every brand), so a system made outside Claude Design still gets one."""
+    cands = sorted(ds_root.rglob("support.js"), key=lambda p: p.stat().st_size, reverse=True)
+    if cands:
+        return cands[0]
+    for sp in sorted(p for p in projects_dir().iterdir() if p.is_dir() and (p / "_ds_manifest.json").exists() and p != ds_root):
+        if (sp / "support.js").is_file():
+            return sp / "support.js"
+    return None
+
+
+STARTER_PAGE = studio_brand.STARTER_PAGE   # the Letter page a new project starts from (the house brand's)
+
+
+def new_project(name, ds_project, starter=True, kind=None):
+    """A project using a design system: its own copy of the system, and (unless starter is false, as when the
+    home page's composer makes it from a template) a starter Letter page, or a kind's starting file (Slides,
+    Animation, 3D object... see studio_kinds.py)."""
+    import studio_kinds
+    starter = _flag(starter, "starter")
+    if kind not in (None, "") and not studio_kinds.get(kind):
+        raise StudioError("Unknown kind: %s" % kind)
+    name = _safe_name(name)
+    dest = projects_dir() / name
+    if dest.exists():
+        raise StudioError("A project with that name already exists.")
+    ds_root = project_root(ds_project)
+    if not (ds_root / "_ds_manifest.json").exists():
+        raise StudioError("That project is not a design system.")
+    slug = re.sub(r"[^a-z0-9]+", "-", ds_project.lower()).strip("-")
+    target = dest / "_ds" / slug
+    target.mkdir(parents=True)
+    for f in DS_FILES:
+        if (ds_root / f).is_file():
+            shutil.copy2(ds_root / f, target / f)
+    for d in ("fonts", "assets/logos", "assets/watercolor", "components"):   # components: a system's shared scripts (3D look, motion kit)
+        if (ds_root / d).is_dir():
+            shutil.copytree(ds_root / d, target / d)
+    sup = _newest_support(ds_root)
+    if sup:
+        shutil.copy2(sup, dest / "support.js")
+    page = ""
+    if studio_kinds.get(kind):
+        page, text = studio_kinds.starter(kind, STARTER_PAGE, ds_root)
+        text = text.replace("{base}", "_ds/%s/" % slug)
+        write_text(dest / page, text)
+        studio_kinds.copy_components(kind, dest)
+        _fill_ds(ds_root, target, text, "_ds/%s/" % slug)   # files a system's own starter links to (a shared script)
+    elif starter is not False:
+        page = "New page.dc.html"
+        text = studio_kinds.letter_page(STARTER_PAGE, ds_root).replace("{base}", "_ds/%s/" % slug)
+        write_text(dest / page, text)
+        _fill_ds(ds_root, target, text, "_ds/%s/" % slug)
+    save_json(dest / STUDIO_DIR / "project.json", {"title": name, "designSystem": ds_project, "created": time.time()})
+    if page:
+        after_change(name, page)   # its picture is made in the background, so the lists do not show an empty box
+    return {"project": name, "page": page}
+
+
+def duplicate_project(project, name):
+    src = project_root(project)
+    name = _safe_name(name)
+    dest = projects_dir() / name
+    if dest.exists():
+        raise StudioError("A project with that name already exists.")
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns(STUDIO_DIR))
+    # The copy keeps how its pages are organized (group, sections, design system); history, chats and comments start afresh.
+    meta = {k: v for k, v in project_meta(project).items() if k in ("group", "sections", "designSystem")}
+    meta.update(title=name, created=time.time())
+    save_json(dest / STUDIO_DIR / "project.json", meta)
+    return {"project": name}
+
+
+def rename_project(project, name):
+    src = project_root(project)
+    name = _safe_name(name)
+    dest = projects_dir() / name
+    if dest.exists():
+        raise StudioError("A project with that name already exists.")
+    os.replace(src, dest)
+    meta = dest / STUDIO_DIR / "project.json"
+    data = load_json(meta, {})
+    data["title"] = name
+    save_json(meta, data)
+    # Projects made from this one (a design system) keep pointing at it under its new name.
+    with _lock:
+        for other in projects_dir().iterdir():
+            f = other / STUDIO_DIR / "project.json"
+            if other.is_dir() and f.is_file():
+                od = load_json(f, {})
+                if isinstance(od, dict) and od.get("designSystem") == project:
+                    od["designSystem"] = name
+                    save_json(f, od)
+    return {"project": name}
+
+
+def delete_project(project):
+    src = project_root(project)
+    trash = projects_dir() / ".trash"
+    trash.mkdir(exist_ok=True)
+    dest = trash / (time.strftime("%Y%m%d-%H%M%S") + " " + src.name)
+    n = 2
+    while dest.exists():
+        dest = trash / (time.strftime("%Y%m%d-%H%M%S") + " " + src.name + " (%d)" % n)
+        n += 1
+    os.replace(src, dest)
+    return {"trashed": str(dest)}
+
+
+# ---------------------------------------------------------------- new designs (Claude Design's template picker)
+
+def _slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def _manifest_ns(path):
+    """The namespace Claude Design gave a design system, from its _ds_manifest.json (None if absent or odd)."""
+    m = load_json(path, {})
+    ns = m.get("namespace") if isinstance(m, dict) else None
+    return ns if isinstance(ns, str) and ns else None
+
+
+def _ds_index():
+    """(design-system folders, {namespace: project id}): read once for a whole project list."""
+    systems = [p for p in projects_dir().iterdir() if p.is_dir() and not p.name.startswith(".") and (p / "_ds_manifest.json").exists()]
+    spaces = {}
+    for sp in systems:
+        ns = _manifest_ns(sp / "_ds_manifest.json")
+        if ns:
+            spaces[ns] = sp.name
+    return systems, spaces
+
+
+def design_system_for(project, index=None):
+    """(design-system project id, the _ds folder name inside `project` or None) for a project."""
+    root = project_root(project)
+    if (root / "_ds_manifest.json").exists():
+        return project, None
+    meta = load_json(root / STUDIO_DIR / "project.json", {})
+    if not isinstance(meta, dict):
+        meta = {}
+    systems, spaces = index or _ds_index()
+    ds_dirs = sorted(d.name for d in (root / "_ds").glob("*") if d.is_dir()) if (root / "_ds").is_dir() else []
+    # Best: the namespace in the copy's manifest, which Claude Design gave the system and a rename does not change.
+    for d in ds_dirs:
+        ns = _manifest_ns(root / "_ds" / d / "_ds_manifest.json")
+        if ns in spaces:
+            return spaces[ns], d
+    named = meta.get("designSystem") if isinstance(meta.get("designSystem"), str) else ""
+    if named and (projects_dir() / named).is_dir():
+        meta = {**meta, "designSystem": named}
+        want = _slug(meta["designSystem"])
+        folder = next((d for d in ds_dirs if d.startswith(want) or want.startswith(d)), ds_dirs[0] if ds_dirs else None)
+        return meta["designSystem"], folder
+    for d in ds_dirs:
+        for sp in systems:
+            if d.startswith(_slug(sp.name)) or _slug(sp.name).startswith(d):
+                return sp.name, d
+    return (systems[0].name if systems else None), (ds_dirs[0] if ds_dirs else None)
+
+
+_THUMBS_ASKED = set()
+
+
+def list_templates(project):
+    ds, folder = design_system_for(project)
+    if not ds:
+        return {"designSystem": None, "templates": []}
+    info = manifest(ds)
+    reviews = load_json(reviews_file(ds), {})
+    sections = project_meta(ds).get("sections") or {}
+    temps = []
+    import studio_render
+    ds_root = project_root(ds)
+    for t in info.get("templates", []):
+        if re.search(r"-print(-[0-9a-z]{6,7})?\.dc\.html$", t["path"]):
+            continue  # print copies are not separate templates
+        # which pictures exist, so the picker asks only for those (the studio's own, or Claude Design's .thumbnail)
+        folder_thumb = (ds_root / t["path"]).parent / ".thumbnail"
+        has_studio = studio_render.thumb_path(ds_root, t["path"]).is_file()
+        if not has_studio and not folder_thumb.is_file() and (ds, t["path"]) not in _THUMBS_ASKED and SETTINGS.get("_port"):
+            _THUMBS_ASKED.add((ds, t["path"]))   # a template with no picture yet gets one, made in the background
+            studio_render.thumbnail_later(SETTINGS, SETTINGS["_port"], ds_root, ds, t["path"], delay=1.0)
+        temps.append({**t, "review": (reviews.get(t["path"]) or {}).get("status", ""),
+                      "section": sections.get(t["path"], ""),
+                      "studioThumb": has_studio, "folderThumb": folder_thumb.is_file()})
+    return {"designSystem": ds, "dsFolder": folder, "templates": temps}
+
+
+# ---------------------------------------------------------------- organizing: titles, groups, archive, page sections
+
+def project_meta(project, for_writing=False):
+    f = project_root(project) / STUDIO_DIR / "project.json"
+    meta = load_json(f, None)
+    if meta is None or not isinstance(meta, dict):
+        if for_writing and f.exists():   # damaged: keep a copy before it is written afresh, so no title or section is lost for good
+            shutil.copy2(f, f.with_name("project.damaged-%s.json" % time.strftime("%Y%m%d-%H%M%S")))
+        meta = {}
+    return meta
+
+
+def _text_or_none(value, what):
+    if value is None:
+        return None
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        return str(value)
+    raise StudioError("The %s must be text." % what)
+
+
+def _flag(value, what="archived"):
+    """true/false from JSON, or from "true"/"false"/"1"/"0" text (bool("false") would be True)."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in ("true", "1", "yes", "false", "0", "no", ""):
+        return value.strip().lower() in ("true", "1", "yes")
+    raise StudioError("%s must be true or false." % what)
+
+
+def _flag_lenient(value):
+    """For reading a project.json someone may have edited by hand: never raises, "false" is false."""
+    try:
+        return bool(_flag(value))
+    except StudioError:
+        return False
+
+
+RESERVED_GROUPS = {"design system", "archive", "other projects"}   # the home page's own headings
+
+
+def live_sections(project, meta):
+    """The project's page sections, leaving out pages that no longer exist (removed or renamed outside the
+    studio), so a new page at an old name does not inherit a stale section. Values are always text."""
+    root = project_root(project)
+    out = {}
+    for rel, sec in (meta.get("sections") or {}).items() if isinstance(meta.get("sections"), dict) else []:
+        if isinstance(rel, str) and sec not in (None, "") and (root / rel).is_file():
+            out[rel] = str(sec)
+    return out
+
+
+def update_project_meta(project, title=None, group=None, archived=None, favorite=None, viewed=None):
+    """The project's display title, home-page group, archive and favorite flags, and when it was last opened
+    (viewed: true stamps now; the home page sorts by it, as Claude Design's "Last viewed"). The folder is never renamed."""
+    title, group, archived = _text_or_none(title, "name"), _text_or_none(group, "group"), _flag(archived)
+    favorite, viewed = _flag(favorite, "favorite"), _flag(viewed, "viewed")
+    if group is not None and re.sub(r"\s+", " ", group).strip().lower() in RESERVED_GROUPS:
+        raise StudioError("\"%s\" is one of the home page's own headings; choose another group name." % group.strip())
+    with _lock:   # one writer at a time for project.json
+        return _update_project_meta(project, title, group, archived, favorite, viewed)
+
+
+def _update_project_meta(project, title, group, archived, favorite=None, viewed=None):
+    if viewed and title is None and group is None and archived is None and favorite is None:
+        f = project_root(project) / STUDIO_DIR / "project.json"
+        if f.exists() and not isinstance(load_json(f, None), dict):
+            return {}   # damaged by hand: leave it for an explicit edit (which keeps a copy) rather than replace it on open
+    meta = project_meta(project, for_writing=True)
+    if favorite is not None:
+        if favorite:
+            meta["favorite"] = True
+        else:
+            meta.pop("favorite", None)
+    if viewed:
+        meta["viewed"] = time.time()
+    if title is not None:
+        title = re.sub(r"\s+", " ", title).strip()[:80]
+        if not title:
+            raise StudioError("Give it a name.")
+        meta["title"] = title
+    if group is not None:
+        group = re.sub(r"\s+", " ", group).strip()[:60]
+        if group:
+            meta["group"] = group
+        else:
+            meta.pop("group", None)
+    if archived is not None:
+        if archived:
+            meta["archived"] = True
+        else:
+            meta.pop("archived", None)
+    save_json(project_root(project) / STUDIO_DIR / "project.json", meta)
+    return meta
+
+
+def set_page_section(project, rel, section):
+    """A page's section on its project's page ("Menus", "Front desk"...); empty clears it."""
+    rel = rel_of(project, file_path(project, rel))
+    section = re.sub(r"\s+", " ", _text_or_none(section, "section") or "").strip()[:60]
+    with _lock:
+        meta = project_meta(project, for_writing=True)
+        sections = live_sections(project, meta)   # stale entries (pages gone outside the studio) are dropped as it saves
+        if section:
+            sections[rel] = section
+        else:
+            sections.pop(rel, None)
+        meta["sections"] = sections
+        save_json(project_root(project) / STUDIO_DIR / "project.json", meta)
+    return sections
+
+
+def _move_sections(project, old_rel, new_rel=None, copy=False):
+    """Keep page sections with their pages when a file or folder is renamed (new_rel), copied (copy=True)
+    or deleted (None)."""
+    with _lock:
+        _move_sections_locked(project, old_rel, new_rel, copy)
+
+
+def _move_sections_locked(project, old_rel, new_rel, copy):
+    f = project_root(project) / STUDIO_DIR / "project.json"
+    meta = load_json(f, {})
+    if not isinstance(meta, dict):
+        return
+    sections = meta.get("sections") or {}
+    changed = False
+    for key in list(sections):
+        if key == old_rel or key.startswith(old_rel + "/"):
+            value = sections[key] if copy else sections.pop(key)
+            if new_rel:
+                sections[new_rel + key[len(old_rel):]] = value
+            changed = True
+    if changed:
+        meta["sections"] = sections
+        save_json(f, meta)
+
+
+def _fill_ds(ds_root, target, text, base):
+    """Copy into a project's _ds folder what a new page needs from the design system and the
+    folder lacks (older Claude Design projects carry only the CSS and fonts). Never overwrites."""
+    target.mkdir(parents=True, exist_ok=True)
+    wanted = set(DS_FILES) | set(re.findall(re.escape(base) + r"([A-Za-z0-9_./-]+)", text))
+    for rel in sorted(wanted):
+        src, dst = ds_root / rel, target / rel
+        if src.is_file() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    for d in ("fonts", "assets/logos", "assets/watercolor", "components"):   # components: a system's shared scripts (3D look, motion kit)
+        if (ds_root / d).is_dir():
+            for src in (ds_root / d).rglob("*"):
+                dst = target / src.relative_to(ds_root)
+                if src.is_file() and not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+
+
+def new_design(project, name, from_ds=None, from_path=None, kind=None):
+    """A new page in `project`: a copy of a design-system template, or a blank starter page.
+    In the design system itself it goes in templates/<name>/ (one template per folder, rule E1);
+    in a project using the system it goes at the project's top level, its paths pointed at _ds/."""
+    name = _safe_name(name)
+    root = project_root(project)
+    ds, folder = design_system_for(project)
+    in_ds = ds == project
+    import studio_kinds
+    if kind not in (None, "") and not studio_kinds.get(kind):
+        raise StudioError("Unknown kind: %s" % kind)
+    if from_path:
+        src_root = project_root(from_ds or ds)
+        src = safe_path(from_ds or ds, from_path)
+        text = read_text(src)
+        src_dir = src.parent
+    elif studio_kinds.get(kind):
+        text, src_dir = studio_kinds.starter(kind, STARTER_PAGE, project_root(ds) if ds else None)[1], None
+    else:
+        text, src_dir = studio_kinds.letter_page(STARTER_PAGE, project_root(ds) if ds else None), None
+    text = re.sub(r'(@template\s+name=")[^"]*(")', lambda m: m.group(1) + name.replace('"', "'") + m.group(2), text, count=1)
+    plain = (from_path and not str(from_path).endswith(".dc.html")) or (not from_path and studio_kinds.is_html_only(kind))
+    fname = name + (".html" if plain else ".dc.html")   # a plain .html template stays plain
+    if in_ds:
+        dest_dir = root / "templates" / (_slug(name) or "new-design")
+        if dest_dir.exists():
+            raise StudioError("A template folder with that name already exists.")
+        dest_dir.mkdir(parents=True)
+        if src_dir is not None:
+            for helper in ("support.js", "ds-base.js"):
+                if (src_dir / helper).is_file():
+                    shutil.copy2(src_dir / helper, dest_dir / helper)
+        else:
+            text = text.replace("{base}", "../../")
+            sup = _newest_support(root)
+            if sup:
+                shutil.copy2(sup, dest_dir / "support.js")
+        dest = dest_dir / fname
+    else:
+        if not folder:
+            raise StudioError("This project has no copy of a design system (_ds folder).")
+        base = "_ds/%s/" % folder
+        if src_dir is not None:
+            # the template reached the system through ../../ and ds-base.js; point both at _ds/<folder>/
+            links = ('<link rel="stylesheet" href="%scolors_and_type.css">\n  <link rel="stylesheet" href="%sstyles.css">\n'
+                     '  <script src="%s_ds_bundle.js"></script>' % (base, base, base))
+            text = re.sub(r'<script src="\./ds-base\.js"></script>', links, text, count=1)
+            text = text.replace("../../", base)
+        else:
+            text = text.replace("{base}", base)
+        if not (root / "support.js").exists():
+            sup = _newest_support(project_root(ds)) if ds else None
+            if sup:
+                shutil.copy2(sup, root / "support.js")
+        dest = root / fname
+        if dest.exists():
+            raise StudioError("A page with that name already exists.")
+        if ds:
+            _fill_ds(project_root(ds), root / "_ds" / folder, text, base)
+    write_text(dest, text)
+    if not from_path and studio_kinds.get(kind):
+        studio_kinds.copy_components(kind, dest.parent)
+    if in_ds and from_path:   # a template made from another joins its section on the project page
+        section = (project_meta(project).get("sections") or {}).get(rel_of(project, safe_path(from_ds or ds, from_path)) if (from_ds or ds) == project else "", "")
+        if section:
+            set_page_section(project, rel_of(project, dest), section)
+    after_change(project, rel_of(project, dest))
+    return {"path": rel_of(project, dest)}
+
+
+# ---------------------------------------------------------------- import
+
+def import_zip(zip_path):
+    zp = Path(zip_path)
+    if not zp.is_file():
+        raise StudioError("ZIP not found: " + zip_path)
+    dest_root = projects_dir()
+    added, skipped = [], []
+    with zipfile.ZipFile(zp) as z:
+        names = [n for n in z.namelist() if not n.endswith("/")]
+        # Layout A (several projects): "<Project name>/project/<files>"; layout B (one project): "project/<files>"
+        groups = {}
+        for n in names:
+            parts = n.split("/")
+            if "project" in parts:
+                i = parts.index("project")
+                proj = parts[i - 1] if i > 0 else zp.stem
+                inner = "/".join(parts[i + 1:])
+            else:
+                continue
+            if inner:
+                groups.setdefault(proj, []).append((n, inner))
+        def clean(part):   # a name Windows can hold: ':' would make an alternate data stream, '?*<>|"' fail
+            part = re.sub(r'[<>:"\\|?*\x00-\x1f]', "_", part).rstrip(" .")
+            if part.split(".")[0].upper() in WINDOWS_RESERVED:
+                part = "_" + part
+            return part
+        for proj, files in groups.items():
+            safe = clean(proj).strip() or "Imported project"
+            target = dest_root / safe
+            if target.exists():
+                skipped.append(safe)
+                continue
+            # Unpacked beside it first and moved in at the end, so a failure leaves no half-imported project.
+            work = dest_root / (".importing-" + uuid.uuid4().hex[:8])
+            try:
+                for n, inner in files:
+                    parts = [clean(x) for x in inner.split("/") if x not in ("", ".", "..")]
+                    if not parts or not all(parts):
+                        continue
+                    out = (work / Path(*parts)).resolve()
+                    if work.resolve() not in out.parents:
+                        continue
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(n) as src, open(out, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                if not work.exists():
+                    continue
+                os.replace(work, target)
+            finally:
+                if work.exists():
+                    shutil.rmtree(work, ignore_errors=True)
+            added.append(safe)
+    return {"added": added, "skipped": skipped}
+
+
+# ---------------------------------------------------------------- HTTP
+
+# ---------------------------------------------------------------- phone access
+# Off unless the owner turns it on. Then a second listener answers on the PC's network address (127.0.0.1 in a
+# sandbox, so tests never touch the firewall), and every request there needs the key of a paired phone: a cookie the
+# phone gets by opening a one-time pairing link from the PC (its QR code) or by typing the link's code. Only the PC
+# can turn it on or off, pair or forget phones; a phone cannot change settings, open windows on the PC, start a
+# sign-in there, import from the PC's disk or stop the studio. Phones are kept as hashes of their keys, never the keys.
+PHONE_FILE = ROOT / "studio-phone.json"
+PHONE_COOKIE = "studio_phone"
+PHONE_CODE_LIFE = 600
+PHONE_REFUSED = {"settings", "openwin", "claude-signin", "shutdown", "import", "report",   # POST routes a phone may not use
+                 "codex-signin", "engine/key", "engine/test", "engine/start"}
+PHONE = {"server": None, "codes": {}, "misses": 0, "state": None}
+_CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L: easy to read off a screen and type
+
+
+def phone_state():
+    with _lock:
+        if PHONE["state"] is None:
+            st = {"on": False, "port": 0, "devices": []}
+            if not SETTINGS.get("_sandbox") and PHONE_FILE.exists():
+                try:
+                    st.update(json.loads(PHONE_FILE.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as e:
+                    print("studio-phone.json could not be read:", e, file=sys.stderr)
+            PHONE["state"] = st
+        return PHONE["state"]
+
+
+def phone_save():
+    if not SETTINGS.get("_sandbox"):   # a sandbox keeps its phones in memory only
+        PHONE_FILE.write_text(json.dumps(phone_state(), indent=1) + "\n", encoding="utf-8")
+
+
+def lan_address():
+    """The PC's address on its network, the one a phone on the same Wi-Fi reaches. Nothing is sent to find it."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+    except OSError:
+        ip = ""
+    finally:
+        s.close()
+    return "" if not ip or ip.startswith(("127.", "169.254.", "0.")) else ip
+
+
+def phone_start():
+    with _lock:
+        if PHONE["server"]:
+            return PHONE["server"]
+        base = int(phone_state().get("port") or SETTINGS["_port"] + 1)
+        host = "127.0.0.1" if SETTINGS.get("_sandbox") else "0.0.0.0"
+        for attempt in range(20):
+            try:
+                srv = PhoneServer((host, base + attempt), Handler)
+                break
+            except OSError:
+                continue
+        else:
+            raise StudioError("No free port for phone access near %d." % base, 409)
+        PHONE["server"] = srv
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def phone_stop():
+    with _lock:
+        srv, PHONE["server"] = PHONE["server"], None
+        PHONE["codes"].clear()
+    if srv:
+        srv.shutdown()
+        srv.server_close()
+
+
+def phone_address():
+    srv = PHONE["server"]
+    ip = "127.0.0.1" if SETTINGS.get("_sandbox") else lan_address()
+    return "http://%s:%d" % (ip, srv.server_address[1]) if srv and ip else ""
+
+
+def phone_status():
+    return {"on": bool(PHONE["server"]), "address": phone_address(),
+            "network": bool(SETTINGS.get("_sandbox") or lan_address()),
+            "devices": [{k: d.get(k) for k in ("id", "name", "added", "seen")} for d in phone_state()["devices"]]}
+
+
+def phone_name(agent):
+    a = agent or ""
+    if "iPhone" in a:
+        return "iPhone"
+    if "iPad" in a:
+        return "iPad"
+    if "Android" in a:
+        return "Android phone" if "Mobile" in a else "Android tablet"
+    return "Phone"
+
+
+def phone_new_code():
+    import secrets
+    import studio_qr
+    if not PHONE["server"]:
+        raise StudioError("Turn on phone access first.", 409)
+    code = "".join(secrets.choice(_CODE_CHARS) for _ in range(8))
+    with _lock:
+        now = time.time()
+        PHONE["codes"] = {c: t for c, t in PHONE["codes"].items() if t > now}
+        PHONE["codes"][code] = now + PHONE_CODE_LIFE
+        PHONE["misses"] = 0
+    addr = phone_address()
+    link = addr + "/pair?code=" + code if addr else ""
+    return {"code": code, "link": link, "address": addr, "expires": PHONE_CODE_LIFE, "qr": studio_qr.svg(link) if link else ""}
+
+
+def phone_pair(code, agent):
+    """A pairing code from the PC, used once: the phone's new key, or None."""
+    import hashlib
+    import hmac
+    import secrets
+    code = re.sub(r"[^A-Z0-9]", "", (code or "").upper())
+    with _lock:
+        now = time.time()
+        match = next((c for c, t in PHONE["codes"].items() if t > now and hmac.compare_digest(c, code)), None)
+        if not match:
+            PHONE["misses"] += 1
+            if PHONE["misses"] >= 10:   # someone guessing: every open code stops working until the PC makes a new one
+                PHONE["codes"].clear()
+            return None
+        del PHONE["codes"][match]
+        token = secrets.token_urlsafe(32)
+        phone_state()["devices"].append({"id": secrets.token_hex(4), "name": phone_name(agent), "added": int(now), "seen": int(now),
+                                         "hash": hashlib.sha256(token.encode()).hexdigest()})
+        phone_save()
+    return token
+
+
+def phone_device(token):
+    import hashlib
+    import hmac
+    if not token:
+        return None
+    h = hashlib.sha256(token.encode()).hexdigest()
+    return next((d for d in phone_state()["devices"] if hmac.compare_digest(d.get("hash", ""), h)), None)
+
+
+def phone_action(api, b):
+    st = phone_state()
+    if api == "phone/on":
+        phone_start()
+        st["on"] = True
+        phone_save()
+    elif api == "phone/off":
+        phone_stop()
+        st["on"] = False
+        phone_save()
+    elif api == "phone/pair":
+        return dict(phone_status(), pairing=phone_new_code())
+    elif api == "phone/forget":
+        with _lock:
+            st["devices"] = [d for d in st["devices"] if not b.get("all") and d.get("id") != b.get("id")]
+            phone_save()
+    return phone_status()
+
+
+PHONE_LOCK_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Design Studio</title>
+<style>body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#faf9f5;color:#1f1e1a}
+main{max-width:420px;margin:12vh auto;padding:0 24px}h1{font-size:24px;margin:0 0 12px}p{color:#5c5a52}
+form{display:flex;gap:8px;margin-top:20px}input{flex:1;min-width:0;font:600 20px/1 ui-monospace,Consolas,monospace;letter-spacing:.12em;
+text-transform:uppercase;padding:12px;border:1px solid #c9c5b9;border-radius:10px;background:#fff}
+button{font:600 16px system-ui,sans-serif;padding:0 18px;border:0;border-radius:10px;background:#d97757;color:#fff}
+.err{color:#a63244;font-weight:600}</style></head><body><main>
+<h1>Open Design Studio on this phone</h1>
+<p>On the PC, open Design Studio and press <b>Phone</b>. Scan its code with this phone's camera, or type the code here.</p>
+%s<form action="/pair" method="get"><input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false"
+maxlength="12" placeholder="CODE" aria-label="Pairing code" required><button>Open</button></form>
+</main></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "DesignStudio/1.0"
+
+    def log_message(self, fmt, *args):
+        if "--quiet" not in sys.argv:
+            sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+
+    # -- responses
+    def send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(self, body, ctype, status=200, filename=None):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        if filename:
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_file(self, p):
+        if p.is_dir():
+            idx = p / "index.html"
+            if not idx.exists():
+                raise StudioError("no index.html here", 404)
+            p = idx
+        self.send_bytes(p.read_bytes(), guess_mime(p))
+
+    def body_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self._body_left = 0 if n <= 60 * 1024 * 1024 else n
+        if n > 60 * 1024 * 1024:
+            raise StudioError("request too large", 413)
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise StudioError("bad JSON")
+
+    # -- phone access: on the phone listener, the pairing page, else a paired phone's key on every request
+    def phone_gate(self, method):
+        if not getattr(self.server, "remote", False):
+            return True
+        u = urlparse(self.path)
+        if u.path == "/pair":
+            code = parse_qs(u.query).get("code", [""])[0]
+            token = phone_pair(code, self.headers.get("User-Agent", "")) if code else None
+            if token:
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", "%s=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax" % (PHONE_COOKIE, token))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_phone_lock("That code didn't work. A code works once, for 10 minutes: make a new one on the PC." if code else "")
+            return False
+        from http.cookies import CookieError, SimpleCookie
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            pass
+        dev = phone_device(jar[PHONE_COOKIE].value if PHONE_COOKIE in jar else "")
+        if not dev:
+            if u.path.startswith("/api/"):
+                raise StudioError("This phone isn't paired with Design Studio. Pair it from the PC.", 401)
+            self.send_phone_lock("")
+            return False
+        api = u.path[5:] if u.path.startswith("/api/") else ""
+        if (method == "POST" and api in PHONE_REFUSED) or (api.startswith("phone/") and api != "phone/status"):
+            raise StudioError("Do that on the PC.", 403)
+        now = time.time()
+        if now - dev.get("seen", 0) > 300:
+            dev["seen"] = int(now)
+            phone_save()
+        return True
+
+    def send_phone_lock(self, message):
+        note = '<p class="err">%s</p>' % html.escape(message) if message else ""
+        self.send_bytes((PHONE_LOCK_PAGE % note).encode("utf-8"), "text/html; charset=utf-8", 401)
+
+    # -- routing
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        try:
+            if self.phone_gate("GET"):
+                self.route_get()
+        except StudioError as e:
+            self.send_json({"error": str(e)}, e.status)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass   # the browser went away mid-answer (a page reloaded); nothing to tell it
+        except OSError as e:
+            self.send_json({"error": "Windows could not do that: %s%s" % (e.strerror or e, (" (%s)" % Path(e.filename).name) if getattr(e, "filename", None) else "")}, 400)
+        except Exception as e:  # noqa: BLE001 - report anything to the UI
+            self.send_json({"error": "%s: %s" % (type(e).__name__, e)}, 500)
+
+    def do_POST(self):
+        try:
+            # A custom header forces a CORS preflight, which this server never answers,
+            # so other web pages cannot post to it.
+            if self.headers.get("X-Studio") != "1":
+                raise StudioError("missing X-Studio header", 403)
+            if self.phone_gate("POST"):
+                self.route_post()
+        except StudioError as e:
+            self.drain_body()
+            self.send_json({"error": str(e)}, e.status)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+        except OSError as e:   # Windows refused (a locked file, a path too long, a folder in the way): say so plainly
+            self.drain_body()
+            self.send_json({"error": "Windows could not do that: %s%s" % (e.strerror or e, (" (%s)" % Path(e.filename).name) if getattr(e, "filename", None) else "")}, 400)
+        except Exception as e:  # noqa: BLE001
+            self.drain_body()
+            self.send_json({"error": "%s: %s" % (type(e).__name__, e)}, 500)
+
+    def drain_body(self):
+        """Read what is left of a POST's body when the answer comes before it was all read (a refusal, a bad header):
+        a socket closed with bytes unread makes Windows reset the connection, and the client sees an abort instead of
+        the answer. `_body_left` is what a handler left unread; unset, nothing was read."""
+        left = getattr(self, "_body_left", None)
+        if left is None:
+            try:
+                left = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return
+        self._body_left = 0
+        if 0 < left <= 64 * 1024 * 1024:
+            try:
+                self.rfile.read(left)
+            except OSError:
+                pass
+
+    def route_get(self):
+        u = urlparse(self.path)
+        path = unquote(u.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if path in ("/", "/index.html"):
+            return self.send_file(APP_DIR / "index.html")
+        if path.startswith("/app/"):
+            p = (APP_DIR / path[5:]).resolve()
+            if APP_DIR.resolve() not in p.parents or not p.is_file():
+                raise StudioError("not found", 404)
+            return self.send_file(p)
+        if path.startswith("/p/"):
+            rest = path[3:]
+            project, _, rel = rest.partition("/")
+            p = safe_path(project, rel)
+            if in_studio_dir(rel) or in_studio_dir(rel_of(project, p)):
+                raise StudioError("not served", 403)
+            q = parse_qs(u.query)
+            if q.get("studio") == ["1"] and p.is_file() and p.suffix.lower() in (".html", ".htm"):
+                # ?v=<version id>: an earlier version from History, shown in place (its links resolve as the page's do)
+                text = version_text(project, rel_of(project, p), q["v"][0]) if q.get("v") else read_text(p)
+                tag = ('<script data-studio-injected src="/app/host-shim.js" data-project="%s" data-page="%s"></script>'
+                       % (html.escape(project, quote=True), html.escape(rel, quote=True)))
+                m = re.search(r"<head\b[^>]*>", text, re.I)
+                text = text[:m.end()] + tag + text[m.end():] if m else tag + text
+                return self.send_bytes(text.encode("utf-8"), "text/html; charset=utf-8")
+            return self.send_file(p)
+        if not path.startswith("/api/"):
+            raise StudioError("not found", 404)
+        api = path[5:]
+        import studio_ai
+        import studio_engines
+        if api == "projects":
+            return self.send_json({"projects": list_projects(), "projectsDir": str(projects_dir())})
+        if api == "tree":
+            files = tree(q.get("project"))
+            who = studio_ai.authors_view(project_root(q.get("project")), [f["path"] for f in files])
+            for f in files:   # who made each file (Claude, Codex, the local LLM), for its label in the Files tab
+                a = who["authors"].get(f["path"])
+                if a:
+                    f["author"] = a
+            return self.send_json({"files": files, "origin": who["origin"]})
+        if api == "authors":   # one file's maker line, for History
+            root = project_root(q.get("project"))
+            rel = q.get("path") or ""
+            v = studio_ai.authors_view(root, [rel])
+            return self.send_json({"path": rel, "label": (v["authors"].get(rel) or {}).get("label") or v["origin"],
+                                   "records": studio_ai.load_authors(root).get(rel) or []})
+        if api == "file":
+            p = file_path(q.get("project"), q.get("path"))
+            if p.suffix.lower() not in TEXT_EXT and p.name not in ("CLAUDE.md",):
+                raise StudioError("not a text file")
+            return self.send_json({"content": read_text(p), "mtime": str(mtime_of(p))})
+        if api == "mtime":
+            p = file_path(q.get("project"), q.get("path"), must_exist=False)
+            return self.send_json({"mtime": str(mtime_of(p))})
+        if api == "history":
+            return self.send_json({"versions": history_index(q.get("project"), q.get("path"))[::-1]})
+        if api == "version":
+            return self.send_json({"content": version_text(q.get("project"), q.get("path"), q.get("id"))})
+        if api == "verthumb":   # a small picture of an earlier version, for History (made once, kept beside it)
+            import studio_render
+            project, rel, vid = q.get("project"), q.get("path"), q.get("id")
+            text = version_text(project, rel, vid)   # checks the id and that the version exists
+            out = history_dir(project, rel) / (vid + ".png")
+            if not out.is_file():
+                studio_render.version_thumb(SETTINGS, SETTINGS["_port"], text, project, rel, vid, out)
+            return self.send_bytes(out.read_bytes(), "image/png")
+        if api == "diff":
+            return self.send_json({"diff": diff(q.get("project"), q.get("path"), q.get("id"))})
+        if api == "comments":
+            return self.send_json({"comments": load_json(comments_file(q.get("project")), [])})
+        if api == "instructions":
+            return self.send_json({"text": studio_ai.read_instructions(project_root(q.get("project")))})
+        if api == "feedback":
+            return self.send_json({"feedback": studio_ai.feedback_of(project_root(q.get("project")))})
+        if api == "requests":
+            project = q.get("project")
+            studio_ai.settle_queue(project_root(project), {"after_change": lambda r: after_change(project, r)})
+            return self.send_json({"requests": list_requests(project)})
+        if api == "skills":   # the skill library, offered as templates on the home page
+            import studio_skills
+            return self.send_json({"skills": studio_skills.list_skills(), "categories": list(studio_skills.CATEGORIES)})
+        if api == "kinds":
+            import studio_kinds
+            return self.send_json({"kinds": studio_kinds.public()})
+        if api == "manifest":
+            return self.send_json(manifest(q.get("project")))
+        if api == "check":
+            return self.send_json(brand_check(q.get("project"), q.get("path"), q.get("faithful") == "1"))
+        if api == "engine":
+            return self.send_json(studio_ai.engine_status(SETTINGS, fresh=q.get("fresh") == "1"))
+        if api == "job":
+            return self.send_json(studio_ai.job_status(q.get("id")))
+        if api == "research":   # a page's web research: its state while it runs, then the saved result
+            import studio_research
+            try:
+                return self.send_json(studio_research.status(project_root(q.get("project")), q.get("id", ""), q.get("dir")))
+            except studio_research.ResearchError as e:
+                raise StudioError(str(e), e.status)
+        if api == "settings":
+            return self.send_json(SETTINGS)
+        if api == "brand":   # what the Check tab says about the brand audit (studio_brand.py)
+            return self.send_json({"name": studio_brand.NAME, "audit": bool(studio_brand.AUDIT_TOOL),
+                                   "checkAbout": studio_brand.CHECK_ABOUT, "faithfulLabel": studio_brand.FAITHFUL_LABEL})
+        if api == "phone/status":   # on a phone: only that it is one
+            return self.send_json({"remote": True} if getattr(self.server, "remote", False) else dict(phone_status(), remote=False))
+        if api == "ping":
+            return self.send_json({"app": "design-studio", "pid": os.getpid(), "port": SETTINGS.get("_port")})
+        if api == "thumb":
+            import studio_render
+            project = q.get("project")
+            file_path(project, q.get("path", ""), must_exist=False)   # the page path stays inside the project
+            t = studio_render.thumb_path(project_root(project), rel_of(project, safe_path(project, q.get("path", ""), must_exist=False)))
+            if not t.is_file():
+                raise StudioError("no thumbnail yet", 404)
+            return self.send_bytes(t.read_bytes(), "image/png")
+        if api == "thumbs/status":
+            import studio_render
+            return self.send_json(studio_render.batch_status(q.get("project")))
+        if api == "reqimg":
+            rid = re.sub(r"[^0-9A-Za-z_-]", "", q.get("id", ""))
+            which = "after" if q.get("which") == "after" else "before"
+            f = studio_path(q.get("project"), "requests", "%s-%s.png" % (rid, which))
+            if which == "after":   # a fix made in the check was pictured again (-after-2.png, ...): show the newest
+                later = [(int(m.group(1)), p) for p in f.parent.glob(rid + "-after-*.png")
+                         for m in [re.fullmatch(re.escape(rid) + r"-after-(\d+)\.png", p.name)] if m]
+                if later:
+                    f = max(later)[1]
+                elif not f.is_file():   # the owner's own LLM names its pictures -llm-1.png, -llm-2.png...
+                    llm = [(int(m.group(1)), p) for p in f.parent.glob(rid + "-llm-*.png")
+                           for m in [re.fullmatch(re.escape(rid) + r"-llm-(\d+)\.png", p.name)] if m]
+                    if llm:
+                        f = max(llm)[1]
+            if not f.is_file():
+                raise StudioError("no picture", 404)
+            return self.send_bytes(f.read_bytes(), "image/png")
+        if api == "chats":
+            return self.send_json({"chats": studio_ai.list_chats(project_root(q.get("project")))})
+        if api == "reviews":
+            return self.send_json({"reviews": load_json(reviews_file(q.get("project")), {})})
+        if api == "templates":
+            return self.send_json(list_templates(q.get("project")))
+        if api == "projectmeta":
+            project = q.get("project")
+            meta = project_meta(project)
+            return self.send_json({"title": str(meta.get("title") or ""), "group": str(meta.get("group") or ""),
+                                   "archived": _flag_lenient(meta.get("archived")), "sections": live_sections(project, meta)})
+        if api == "measure":
+            import studio_render
+            file_path(q.get("project"), q.get("path"))
+            info = studio_render.measure(SETTINGS, SETTINGS["_port"], q.get("project"), q.get("path"))
+            return self.send_json({"measure": info, "text": studio_render.describe_measure(info)})
+        if api == "export/pptx":
+            rel = q.get("path")
+            editable = q.get("editable") == "1"
+            data, n = export_pptx(q.get("project"), rel, editable=editable, fonts="web" if q.get("fonts") == "web" else "brand")
+            name = Path(rel).name.replace(".dc.html", "").replace(".html", "") + (" (editable)" if editable else "") + ".pptx"
+            return self.send_bytes(data, "application/vnd.openxmlformats-officedocument.presentationml.presentation", filename=name)
+        if api == "export/pdf":
+            import tempfile
+            import studio_render
+            rel = q.get("path")
+            file_path(q.get("project"), rel)
+            with tempfile.TemporaryDirectory(prefix="ds-pdf-") as tmp:
+                out = studio_render.print_pdf(SETTINGS, SETTINGS["_port"], q.get("project"), rel, Path(tmp) / "page.pdf")
+                data = out.read_bytes()
+            return self.send_bytes(data, "application/pdf", filename=Path(rel).name.replace(".dc.html", "").replace(".html", "") + ".pdf")
+        if api == "pagepic":
+            # the page as the canvas shows it (same width and height; a deck's slide, an animation's moment), for Markup
+            import tempfile
+            import studio_render
+            rel = q.get("path")
+            file_path(q.get("project"), rel)
+            extra = ""
+            for k in ("layout", "slide", "still"):
+                if q.get(k):
+                    extra += "&%s=%s" % (k, quote(q[k]))
+            w = max(100, min(4000, int(float(q.get("w", 1200)))))
+            h = max(100, min(8000, int(float(q.get("h", 1600)))))
+            with tempfile.TemporaryDirectory(prefix="ds-pic-") as tmp:
+                out = studio_render.render(SETTINGS, studio_render.page_url(SETTINGS["_port"], q.get("project"), rel, extra=extra), Path(tmp) / "p.png", w, h)
+                data = out.read_bytes()
+            return self.send_bytes(data, "image/png")
+        if api == "export/element":
+            import tempfile
+            import studio_render
+            rel = q.get("path")
+            file_path(q.get("project"), rel)
+            with tempfile.TemporaryDirectory(prefix="ds-el-") as tmp:
+                out = studio_render.element_image(SETTINGS, SETTINGS["_port"], q.get("project"), rel, q.get("css", "body"),
+                                                  q.get("w", 800), q.get("h", 600), Path(tmp) / "el.png")
+                data = out.read_bytes()
+            name = (re.sub(r"[^\w -]+", "", q.get("name") or "") or "element").strip()[:60]
+            return self.send_bytes(data, "image/png", filename=name + ".png")
+        if api == "export/handoff":
+            rel = q.get("path")
+            data = export_handoff(q.get("project"), rel)
+            return self.send_bytes(data, "application/zip", filename=Path(rel).name.replace(".dc.html", "").replace(".html", "") + " (handoff).zip")
+        if api == "export/png":
+            rel = q.get("path")
+            try:
+                scale = min(3.0, max(1.0, float(q.get("scale") or 1)))
+            except ValueError:
+                scale = 1.0
+            data = export_png(q.get("project"), rel, scale=scale)
+            name = Path(rel).name.replace(".dc.html", "").replace(".html", "") + " (PNG).zip"
+            return self.send_bytes(data, "application/zip", filename=name)
+        if api == "export/zip":
+            project = q.get("project")
+            return self.send_bytes(export_zip(project), "application/zip", filename=project + ".zip")
+        if api == "export/standalone":
+            rel = q.get("path")
+            out = export_standalone(q.get("project"), rel).encode("utf-8")
+            name = Path(rel).name.replace(".dc.html", ".html")
+            if q.get("view") == "1":
+                return self.send_bytes(out, "text/html; charset=utf-8")
+            return self.send_bytes(out, "text/html; charset=utf-8", filename=name.replace(".html", " (standalone).html"))
+        raise StudioError("unknown API " + api, 404)
+
+    def route_post(self):
+        u = urlparse(self.path)
+        api = u.path[5:]
+        if api == "upload":
+            # Raw file body; project, folder and file name come in the query string.
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 500 * 1024 * 1024:
+                raise StudioError("files over 500 MB are not accepted", 413)
+            counted = _CountedReader(self.rfile)   # save_upload may refuse before, or after, reading some of it
+            try:
+                r = save_upload(q.get("project"), q.get("dir"), q.get("name"), counted, length)
+            finally:
+                self._body_left = max(0, length - counted.n)
+            return self.send_json(r)
+        b = self.body_json()
+        project, rel = b.get("project"), b.get("path")
+        if api == "report":   # a headless page sending back what it reports (studio_render.dump_dom, when its dump comes back empty)
+            import studio_render
+            token = (parse_qs(u.query).get("token") or [""])[0]
+            return self.send_json({"taken": studio_render.take_report(token, b.get("name"), b.get("content"))})
+        import studio_ai
+        import studio_engines
+        if api == "file":
+            return self.send_json(save_file(project, rel, b.get("content", ""), b.get("label") or "Saved",
+                                            b.get("baseMtime")))
+        if api == "restore":
+            return self.send_json(restore(project, rel, b.get("id")))
+        if api == "undo":
+            return self.send_json(undo(project, rel))
+        if api == "redo":
+            return self.send_json(redo(project, rel))
+        if api == "duplicate":
+            return self.send_json(duplicate(project, rel, b.get("newPath")))
+        if api == "rename":
+            return self.send_json(rename(project, rel, b.get("newPath")))
+        if api == "delete":
+            return self.send_json(delete(project, rel))
+        if api == "props":
+            return self.send_json(write_prop_defaults(project, rel, b.get("values")))
+        if api == "editmode":
+            return self.send_json(write_editmode(project, rel, b.get("edits")))
+        if api == "comments":
+            save_json(comments_file(project), b.get("comments") or [])
+            return self.send_json({"ok": True})
+        if api == "ai":
+            hooks = {
+                "snapshot": lambda r, label: snapshot(project, r, label),
+                "snapshot_content": lambda r, text, label: snapshot_content(project, r, text, label),
+                "after_change": lambda r: after_change(project, r),
+            }
+            return self.send_json(studio_ai.start(SETTINGS, project, project_root(project), b, hooks=hooks))
+        if api == "reviews":
+            return self.send_json({"reviews": set_review(project, rel, b.get("status", ""), b.get("note", ""))})
+        if api == "designs/new":
+            r = new_design(project, b.get("name", ""), b.get("fromProject"), b.get("fromPath"), b.get("kind"))
+            if b.get("skill"):
+                r["skill"] = _add_skill(project_root(project), b["skill"])
+            return self.send_json(r)
+        if api == "projects/new":
+            r = new_project(b.get("name", ""), b.get("designSystem", ""), b.get("starter", True), b.get("kind"))
+            if b.get("skill"):
+                r["skill"] = _add_skill(project_root(r["project"]), b["skill"])
+            return self.send_json(r)
+        if api in ("skills/github/list", "skills/github/import"):   # the owner adds skills from a public repository
+            import studio_skills
+            try:
+                if api == "skills/github/list":
+                    return self.send_json(studio_skills.github_list(b.get("repo", "")))
+                return self.send_json({"skills": studio_skills.github_import(b.get("repo", ""), b.get("folders") or [], b.get("kinds") or {})})
+            except studio_skills.SkillError as e:
+                raise StudioError(str(e))
+        if api == "projects/duplicate":
+            return self.send_json(duplicate_project(project, b.get("name", "")))
+        if api == "projects/rename":
+            return self.send_json(rename_project(project, b.get("name", "")))
+        if api == "projects/meta":
+            return self.send_json(update_project_meta(project, b.get("title"), b.get("group"), b.get("archived"),
+                                                      b.get("favorite"), b.get("viewed")))
+        if api == "pages/section":
+            return self.send_json({"sections": set_page_section(project, rel, b.get("section", ""))})
+        if api == "projects/delete":
+            return self.send_json(delete_project(project))
+        if api == "chats/new":
+            return self.send_json(studio_ai.new_chat(project_root(project), b.get("title") or ""))
+        if api == "chats/rename":
+            c = studio_ai.update_chat(project_root(project), b.get("chat", ""), title=(b.get("title") or "")[:80])
+            if not c:
+                raise StudioError("chat not found", 404)
+            return self.send_json(c)
+        if api == "writestate":
+            # window.omelette.writeFile from a page: only "<name>.state.json" beside the page.
+            name = re.sub(r"^\./", "", b.get("name", ""))
+            if not re.fullmatch(r"\.?[\w-][\w. -]*\.state\.json", name) or ".." in name:
+                raise StudioError("only *.state.json files beside the page can be written", 403)
+            page = file_path(project, rel)
+            target = safe_path(project, rel_of(project, page.parent / Path(name).name), must_exist=False)
+            write_text(target, b.get("content", ""))
+            return self.send_json({"ok": True})
+        if api == "storage":
+            f = safe_path(project, "data/storage.json", must_exist=False)
+            with _lock:   # a page may set two keys at once; each must see the other's write
+                data = load_json(f, {})
+                if b.get("op") == "set":
+                    data[str(b.get("key"))] = b.get("value")
+                    save_json(f, data)
+                elif b.get("op") == "remove":
+                    data.pop(str(b.get("key")), None)
+                    save_json(f, data)
+            return self.send_json({"data": data})
+        if api == "instructions":
+            return self.send_json({"text": studio_ai.write_instructions(project_root(project), str(b.get("text") or "")[:8000])})
+        if api == "feedback":
+            rid = re.sub(r"[^0-9A-Za-z_-]", "", b.get("id", ""))
+            if not studio_path(project, "requests", rid + ".json").exists():
+                raise StudioError("request not found", 404)
+            try:
+                return self.send_json(studio_ai.add_feedback(project_root(project), rid, b.get("rating"), b.get("reasons") or [], b.get("note") or ""))
+            except ValueError as e:
+                raise StudioError(str(e))
+        if api == "requests/stop":
+            rid = re.sub(r"[^0-9A-Za-z_-]", "", b.get("id", ""))
+            if not studio_path(project, "requests", rid + ".json").exists():
+                raise StudioError("request not found", 404)
+            return self.send_json({"stopped": studio_ai.stop(rid)})
+        if api == "requests/update":
+            f = studio_path(project, "requests", re.sub(r"[^0-9A-Za-z_-]", "", b.get("id", "")) + ".json")
+            r = load_json(f, None)
+            if not r:
+                raise StudioError("request not found", 404)
+            r["status"] = b.get("status") or r.get("status")
+            r["updated"] = time.time()
+            save_json(f, r)
+            return self.send_json(r)
+        if api == "import":
+            return self.send_json(import_zip(b.get("zipPath", "")))
+        if api in ("phone/on", "phone/off", "phone/pair", "phone/forget"):
+            return self.send_json(phone_action(api, b))
+        if api == "settings":
+            allowed = set(DEFAULT_SETTINGS)
+            new = {}
+            for k, v in b.items():
+                if k in allowed:
+                    new[k] = clean_setting(k, v)
+            SETTINGS.update(new)
+            if "engine" in new:   # the owner's choice in Settings outlasts a run-only --engine
+                SETTINGS.pop("_engine_saved", None)
+            if new.keys() & {"engine", "claude_path", "codex_path", "codex_model", "own_llm"}:
+                studio_ai._status_cache["time"] = 0   # the next look at the engines is fresh
+            save_settings(SETTINGS)
+            return self.send_json(SETTINGS)
+        if api == "engine/key":   # the owner's own LLM's key: kept sealed, never sent back
+            studio_engines.set_secret(SETTINGS, "own_llm_key", str(b.get("key") or ""))
+            studio_ai._status_cache["time"] = 0
+            return self.send_json({"hasKey": studio_engines.has_secret(SETTINGS, "own_llm_key")})
+        if api == "engine/test":
+            try:
+                return self.send_json(studio_engines.test_own_llm(SETTINGS))
+            except Exception as e:  # noqa: BLE001
+                return self.send_json({"ok": False, "error": str(e)})
+        if api == "engine/start":
+            try:
+                return self.send_json(studio_engines.start_own_llm(SETTINGS))
+            except RuntimeError as e:
+                raise StudioError(str(e))
+        if api == "codex-signin":
+            exe = studio_engines.find_codex(SETTINGS)
+            if not exe:
+                raise StudioError("Codex was not found on this PC.")
+            import subprocess
+            subprocess.Popen(["cmd.exe", "/k", str(exe), "login"], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            return self.send_json({"opened": True})
+        if api == "openwin":
+            return self.send_json(open_page_window(project, rel, b.get("query")))
+        if api in ("research", "research/stop"):   # web research for a page (studio_research.py)
+            import studio_research
+            try:
+                if api == "research/stop":
+                    return self.send_json({"stopped": studio_research.stop(b.get("id", ""))})
+                return self.send_json(studio_research.start(SETTINGS, project, project_root(project), b))
+            except studio_research.ResearchError as e:
+                raise StudioError(str(e), e.status)
+        if api == "thumbnail":
+            import studio_render
+            root = project_root(project)
+            file_path(project, rel)
+            if b.get("background"):
+                studio_render.thumbnail_later(SETTINGS, SETTINGS["_port"], root, project, rel, delay=0.5)
+                return self.send_json({"queued": True})
+            out = studio_render.thumbnail(SETTINGS, SETTINGS["_port"], root, project, rel)
+            if b.get("cover"):
+                keep = root / STUDIO_DIR / "original-cover.thumbnail"   # Claude Design's own cover, kept once
+                if (root / ".thumbnail").exists() and not keep.exists():
+                    shutil.copyfile(root / ".thumbnail", keep)
+                shutil.copyfile(out, root / ".thumbnail")
+            return self.send_json({"thumb": rel, "cover": bool(b.get("cover"))})
+        if api == "thumbs/all":
+            import studio_render
+            root = project_root(project)
+            pages = [f["path"] for f in tree(project) if re.search(r"\.html?$", f["path"], re.I)
+                     and not re.search(r"-print-[0-9a-z]{6,7}\.dc\.html$", f["path"])]
+            return self.send_json(studio_render.thumbnails_all(SETTINGS, SETTINGS["_port"], root, project, pages))
+        if api == "claude-signin":
+            exe = studio_ai.find_claude(SETTINGS)
+            if not exe:
+                raise StudioError("Claude Code was not found on this PC.")
+            # A new console window runs the sign-in; the owner completes it in the browser.
+            import subprocess
+            subprocess.Popen(["cmd.exe", "/k", str(exe), "auth", "login"],
+                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            return self.send_json({"opened": True})
+        if api == "shutdown":
+            threading.Thread(target=lambda: (time.sleep(0.3), HTTPD.shutdown()), daemon=True).start()
+            return self.send_json({"stopping": True})
+        if api == "complete":
+            try:
+                return self.send_json(studio_ai.complete(SETTINGS, b.get("prompt", "")))
+            except RuntimeError as e:
+                raise StudioError(str(e), 503)
+        if api == "snapshot":
+            return self.send_json({"id": snapshot(project, rel, b.get("label") or "Snapshot")})
+        raise StudioError("unknown API " + api, 404)
+
+
+HTTPD = None
+RUNTIME_FILE = ROOT / ".runtime.json"
+
+
+class StudioServer(ThreadingHTTPServer):
+    """The port is this studio's alone. Python's servers set SO_REUSEADDR, which on Windows lets a second
+    program bind a port already in use: a second studio would share 8765 and answer half the requests."""
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def server_bind(self):
+        import socket
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+class _CountedReader:
+    """A request body that counts what was read from it (so a refusal can read the rest; see Handler.drain_body)."""
+
+    def __init__(self, f):
+        self.f, self.n = f, 0
+
+    def read(self, size=-1):
+        b = self.f.read(size)
+        self.n += len(b)
+        return b
+
+
+class PhoneServer(StudioServer):
+    """The listener a paired phone reaches (see phone access): every request is checked for its key."""
+    remote = True
+
+
+def serve(port, open_browser):
+    global HTTPD
+    sys.path.insert(0, str(ROOT))
+    for attempt in range(20):
+        try:
+            HTTPD = StudioServer(("127.0.0.1", port + attempt), Handler)
+            break
+        except OSError:
+            continue
+    else:
+        raise SystemExit("No free port near %d" % port)
+    SETTINGS["_port"] = HTTPD.server_address[1]
+    if SETTINGS.get("_sandbox"):
+        import studio_render
+        studio_render.use_profiles(SETTINGS["_port"])   # never share a render profile with the real studio
+    else:
+        RUNTIME_FILE.write_text(json.dumps({"port": SETTINGS["_port"], "pid": os.getpid()}), encoding="utf-8")
+    url = "http://127.0.0.1:%d/" % SETTINGS["_port"]
+    print("Design Studio is running at " + url)
+    print("Projects folder: " + str(projects_dir()))
+    print("Close this window or press Ctrl+C to stop.")
+    if phone_state().get("on"):
+        try:
+            phone_start()
+            print("Phone access is on: " + (phone_address() or "this PC is not on a network"))
+        except StudioError as e:
+            print("Phone access could not start:", e)
+    if open_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        HTTPD.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            if not SETTINGS.get("_sandbox") and json.loads(RUNTIME_FILE.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                RUNTIME_FILE.unlink()
+        except (OSError, ValueError):
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Design Studio: a local editor for Claude Design projects.")
+    ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--open", action="store_true", help="open the browser")
+    ap.add_argument("--import", dest="import_zip", metavar="ZIP", help="import a Claude Design export ZIP")
+    ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--projects", metavar="DIR",
+                    help="a sandbox: serve this projects folder; settings are not saved and the desktop launcher ignores it")
+    ap.add_argument("--engine", help="AI engine for this run only (auto, claude-code, api, queue)")
+    a = ap.parse_args()
+    if a.projects:
+        SETTINGS["_projects_dir"] = str(Path(a.projects).resolve())
+        SETTINGS["_sandbox"] = True
+    if a.engine:
+        SETTINGS["_engine_saved"] = SETTINGS.get("engine") or "auto"
+        SETTINGS["engine"] = a.engine
+    if a.import_zip:
+        r = import_zip(a.import_zip)
+        print("Imported:", ", ".join(r["added"]) or "nothing new")
+        if r["skipped"]:
+            print("Already there, skipped:", ", ".join(r["skipped"]))
+        return
+    serve(a.port or int(SETTINGS.get("port") or 8765), a.open)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design Studio</title>
+<link rel="stylesheet" href="/app/studio.css">
+<link rel="icon" href="/app/studio.ico">
+</head>
+<body>
+
+<header id="top">
+  <button class="brand" id="homeBtn" title="All projects">Design Studio</button>
+  <button id="newDesignBtn" class="primary" title="Start a new design from a template, a blank page, or a description for Claude">＋ New design</button>
+  <nav id="crumbs"></nav>
+  <div class="spacer"></div>
+  <div id="fileActions" class="group" hidden>
+    <button id="undoBtn" title="Undo the last change to this page (Ctrl+Z)">Undo</button>
+    <button id="redoBtn" title="Redo what Undo took back (Ctrl+Y)">Redo</button>
+    <select id="reviewSel" title="Review state of this page">
+      <option value="">No review</option>
+      <option value="approved">Approved</option>
+      <option value="needs-review">Needs review</option>
+      <option value="changes-requested">Changes requested</option>
+    </select>
+    <button id="openWinBtn" title="Open this page full size in its own window, to use it (a planner, a form, a tool)">Open ↗</button>
+    <button id="presentBtn" title="Present the pages full screen (arrow keys to move, Esc to stop)">Present</button>
+    <button id="printBtn" hidden>Print / PDF</button>
+    <div class="menu-wrap">
+      <button id="exportBtn">Export ▾</button>
+      <div class="menu" id="exportMenu" hidden>
+        <div class="menu-label">Print and documents</div>
+        <button data-export="print">Print, or save as PDF…</button>
+        <button data-export="pdf">PDF (download)</button>
+        <div class="menu-label">Pictures and slides</div>
+        <button data-export="png">PNG images, one per page…</button>
+        <button data-export="element">PNG of the selected element</button>
+        <button data-export="pptx">PowerPoint, pictures (exact, one page per slide)</button>
+        <button data-export="pptx-edit">PowerPoint, editable text…</button>
+        <button data-export="video" hidden>Video (MP4) of the animation…</button>
+        <div class="menu-label">Files</div>
+        <button data-export="standalone">One HTML file (works offline except React)</button>
+        <button data-export="handoff">Handoff to Claude Code (ZIP)</button>
+        <button data-export="zip">Whole project as ZIP</button>
+        <hr>
+        <button data-export="tab">Open the page in a new tab</button>
+        <button data-export="cover">Use this page as the project cover</button>
+      </div>
+    </div>
+  </div>
+  <button id="phoneBtn" hidden title="Open Design Studio on your phone, on this Wi-Fi">Phone</button>
+  <button id="themeBtn" class="theme-btn" title="Dark or light home page" aria-label="Dark or light home page" hidden>☾</button>
+  <button id="engineBadge" class="badge" title="How Claude is reached">AI: …</button>
+  <button id="quitBtn" title="Stop Design Studio">Quit</button>
+</header>
+
+<!-- ======================================================== home -->
+<section id="home" hidden>
+  <!-- Laid out like Claude Design's dashboard (claude.ai/design): a composer that starts a design, with its template
+       picker, then the Projects / Design systems / Templates list. -->
+  <div class="home-inner">
+    <h1 class="cd-hero">What should we create?</h1>
+
+    <div class="cd-composer" id="cdComposer">
+      <div class="cd-input">
+        <textarea id="cdPrompt" rows="2" aria-label="Describe what to create" placeholder="A 4×6 card for the Sunday brunch"></textarea>
+        <div id="cdFilesList" class="cd-files"></div>
+      </div>
+      <div class="cd-tools">
+        <button class="cd-sq" id="cdAttach" title="Attach files (they go to the new project's uploads and with the message to Claude)" aria-label="Attach">＋</button>
+            <button class="cd-sq" id="cdSketch" title="Start with a sketch: draw the layout by hand" aria-label="Sketch">✎</button>
+        <input type="file" id="cdFiles" multiple hidden>
+        <button class="cd-chip" id="cdDs" title="The design system the new design uses"><span class="cd-chip-ico" aria-hidden="true">◧</span><span class="cd-chip-txt"><small>Design system</small><b id="cdDsName">…</b></span></button>
+        <button class="cd-chip" id="cdWhere" title="A new project for it (as in Claude Design), or a page in a project you have"><span class="cd-chip-ico" aria-hidden="true">▤</span><span class="cd-chip-txt"><small>Put it in</small><b id="cdWhereName">New project</b></span></button>
+        <div class="spacer"></div>
+        <button class="cd-chip cd-model" id="cdModel" title="The Claude model that answers: click to choose (the same choice as the chat's)" aria-haspopup="menu"><span class="cd-chip-txt"><small id="cdEngineName">Claude</small><b id="cdModelName">…</b></span><span class="cd-caret" aria-hidden="true">▾</span></button>
+        <button class="cd-send" id="cdCreate" title="Create (Enter)" aria-label="Create">↑</button>
+      </div>
+      <div class="cd-tpl" id="cdTpl">
+        <div class="cd-tpl-head">
+          <span class="cd-label" id="cdTplLabel">Choose a template</span>
+          <div class="cd-src" role="tablist" aria-label="Templates or skills">
+            <button role="tab" data-src="templates" class="on" aria-selected="true" title="The design system's templates and Claude Design's kinds">Templates</button>
+            <button role="tab" data-src="skills" aria-selected="false" title="Skills from GitHub: Claude builds the design in a skill's style">Skills</button>
+          </div>
+          <button class="cd-collapse" id="cdCollapse" title="Collapse templates" aria-label="Collapse templates">⌃</button>
+          <div class="spacer"></div>
+          <span class="cd-chosen muted small" id="cdChosen"></span>
+        </div>
+        <div class="cd-skillex" id="cdSkillEx" hidden></div>
+        <div class="cd-grid" id="cdGrid"></div>
+      </div>
+    </div>
+
+    <div class="cd-listbar">
+      <div class="cd-tabs" role="radiogroup" id="cdTabs">
+        <button role="radio" data-tab="projects" class="on">Projects</button>
+        <button role="radio" data-tab="systems">Design systems</button>
+        <button role="radio" data-tab="templates">Templates</button>
+        <button role="radio" data-tab="settings" title="Settings: which AI engine Design Studio uses, and more">Settings</button>
+      </div>
+      <div class="spacer"></div>
+      <label class="cd-search" id="cdSearch"><span aria-hidden="true">⌕</span><input id="projectFilter" type="search" placeholder="Search"></label>
+      <select id="cdFilter" title="Which projects to show"></select>
+      <div class="cd-view" role="group" aria-label="View">
+        <button data-view="list" class="on" title="List" aria-label="List">☰</button>
+        <button data-view="grid" title="Grid" aria-label="Grid">▦</button>
+      </div>
+    </div>
+    <div id="cdBulk" class="cd-bulk" hidden></div>
+    <div id="cdList"></div>
+    <div id="projectGrid" hidden></div>
+
+    <footer class="cd-foot">
+      <span class="muted small" id="projectsDir"></span>
+      <div class="spacer"></div>
+      <button class="link" id="homeNewDesignBtn" title="The full template picker, with sections and any project as the place">All templates…</button>
+      <button class="link" id="newProjectBtn">New empty project…</button>
+      <details id="importBox">
+        <summary>Import a Claude Design export…</summary>
+        <div class="card">
+          <p class="muted">The path of a ZIP from "Download project", or of the all-projects ZIP. Projects already here are skipped.</p>
+          <div class="row">
+            <input id="importPath" type="text" placeholder="C:\Users\…\Downloads\Claude Design projects.zip">
+            <button id="importBtn" class="primary">Import</button>
+          </div>
+          <p id="importMsg" class="muted"></p>
+        </div>
+      </details>
+      <button class="link" id="homeSettingsBtn" title="Which AI engine Design Studio uses, and other settings">Settings…</button>
+    </footer>
+  </div>
+</section>
+
+<!-- ======================================================== workspace -->
+<section id="workspace" hidden>
+  <aside id="left">
+    <div class="tabs" id="leftTabs">
+      <button data-tab="pages" class="on">Designs</button>
+      <button data-tab="system">Design system</button>
+      <button data-tab="files" title="Every file in the project: upload, rename, thumbnails">Files</button>
+    </div>
+    <div class="pane" id="pane-pages">
+      <input id="pageFilter" type="search" placeholder="Find a design">
+      <div id="pageList"></div>
+    </div>
+    <div class="pane" id="pane-system" hidden>
+      <div id="systemList"></div>
+    </div>
+    <div class="pane" id="pane-files" hidden>
+      <div class="row" style="margin-bottom:6px">
+        <input id="fileFilter" type="search" placeholder="Filter files">
+        <button id="uploadBtn" title="Upload files into the project's uploads folder (or drop them on any folder)">Upload</button>
+        <button id="thumbsBtn" title="Make a thumbnail of every page from the built document">Thumbs</button>
+        <input type="file" id="uploadInput" multiple hidden>
+      </div>
+      <div id="thumbsMsg" class="small muted"></div>
+      <div id="fileTree"></div>
+    </div>
+  </aside>
+
+  <main id="canvas">
+    <div id="canvasBar">
+      <div class="seg" id="modes">
+        <button data-mode="interact" title="Use the page (I or Esc)">Interact</button>
+        <button data-mode="select" title="Select an element (V)">Select</button>
+        <button data-mode="text" title="Edit text in place (T)">Text</button>
+        <button data-mode="comment" title="Pin a comment (C)">Comment</button>
+        <button data-mode="markup" title="Draw on the page and send it to Claude (M)">Markup</button>
+      </div>
+      <div class="seg" id="zoomBar">
+        <button data-zoom="out" title="Zoom out (-)">−</button>
+        <button data-zoom="label" id="zoomLabel" title="Actual size">100%</button>
+        <button data-zoom="in" title="Zoom in (+)">+</button>
+        <button data-zoom="fit" title="Fit (0)">Fit</button>
+      </div>
+      <select id="deviceSel" title="Preview size">
+        <option value="">Page size</option>
+        <option value="390">Phone (390)</option>
+        <option value="820">Tablet (820)</option>
+        <option value="1280">Laptop (1280)</option>
+        <option value="1600">Desktop (1600)</option>
+      </select>
+      <div class="spacer"></div>
+      <button id="pageErrors" class="err-badge" hidden title="This page reported errors while it loaded"></button>
+      <span id="pageSize" class="muted small"></span>
+      <button id="reloadBtn" title="Reload the page">Reload</button>
+    </div>
+    <div id="stage">
+      <div id="overview" hidden></div>
+      <div id="empty" class="empty" hidden></div>
+      <div id="frameWrap" hidden>
+        <iframe id="frame" title="Page"></iframe>
+      </div>
+    </div>
+    <div id="kindBar" hidden></div>
+    <div id="commentPop" class="pop" hidden>
+      <textarea id="commentText" rows="3" placeholder="Write a comment"></textarea>
+      <div class="row end">
+        <button id="commentCancel">Cancel</button>
+        <button id="commentSave" class="primary">Comment</button>
+      </div>
+    </div>
+  </main>
+
+  <aside id="right">
+    <div class="tabs" id="rightTabs">
+      <button data-tab="ask" class="on">Chat</button>
+      <button data-tab="edit" title="Change the selected element's look: layout, size, spacing, fill, border, effects, type (E)">Edit</button>
+      <button data-tab="tweaks">Tweaks</button>
+      <button data-tab="comments">Comments</button>
+      <div class="menu-wrap">
+        <button id="moreTabBtn" title="Inspect, history, code and brand check">More ▾</button>
+        <div class="menu" id="moreTabMenu" hidden>
+          <button data-tab="inspect">Inspect the selected element</button>
+          <button data-tab="history">History and versions</button>
+          <button data-tab="code">Code</button>
+          <button data-tab="check">Brand check and measure</button>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-ask"></div>
+    <div class="pane edit-pane" id="pane-edit" hidden></div>
+    <div class="pane" id="pane-tweaks" hidden></div>
+    <div class="pane" id="pane-inspect" hidden></div>
+    <div class="pane" id="pane-comments" hidden></div>
+    <div class="pane" id="pane-history" hidden></div>
+    <div class="pane code-pane" id="pane-code" hidden>
+      <div class="row">
+        <span id="codeState" class="muted small"></span>
+        <div class="spacer"></div>
+        <button id="codeRevert">Revert</button>
+        <button id="codeSave" class="primary" title="Ctrl+S">Save</button>
+      </div>
+      <textarea id="codeArea" spellcheck="false" wrap="off"></textarea>
+    </div>
+    <div class="pane" id="pane-check" hidden></div>
+  </aside>
+</section>
+
+<!-- On a phone the editor shows one part at a time: this bar picks it (hidden on wider screens) -->
+<nav id="phoneBar" aria-label="Show">
+  <button data-pv="designs">Designs</button>
+  <button data-pv="page">Page</button>
+  <button data-pv="chat">Chat</button>
+</nav>
+
+<div id="modal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="row"><strong id="modalTitle"></strong><div class="spacer"></div><button id="modalClose" class="modal-x" title="Close (Esc)" aria-label="Close">×</button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script src="/app/studio.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<!-- @template name="Color and type" description="Colour and type pairings: a 1440 x 900 board of the system's colours (name, token, use) and type pairings set in real copy; add a board per direction to compare" -->
+<helmet>
+  <link rel="stylesheet" href="{base}colors_and_type.css">
+  <style>
+    html, body { margin: 0; background: #eceae3; }
+    * { box-sizing: border-box; }
+    .canvas { display: flex; flex-direction: column; align-items: center; gap: 48px; padding: 48px; }
+    .board { flex: none; width: 1440px; height: 900px; background: var(--paper); box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; padding: 64px 72px 40px; display: flex; flex-direction: column; font-family: var(--font-sans); color: var(--gray-dark); }
+    .swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 20px; margin-top: 36px; }
+    .sw { border-radius: 10px; overflow: hidden; border: 1px solid var(--gray-border); background: #ffffff; }
+    .sw div { height: 120px; }
+    .sw p { margin: 0; padding: 10px 12px; font-size: 13px; line-height: 1.4; }
+    .sw b { display: block; font-family: var(--font-display); font-weight: 500; font-size: 16px; color: var(--gray-medium); }
+    .pairs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px; flex: 1; }
+    .pair { border: 1px solid var(--gray-border); border-radius: 12px; padding: 24px; background: #ffffff; }
+    .pair small { display: block; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gray-medium); margin-bottom: 14px; }
+  </style>
+</helmet>
+<div class="canvas">
+
+  <!-- Headline the display font (medium) 44 px, lh 1.25; hook for "T" (.514 em): top = 64 + round((0.625 - 0.346) x 44) = 76, height = 29, width = 22.6 / 3 -> 7.5 -->
+  <article class="board" data-screen-label="Colour and type">
+    <div style="position: absolute; left: 0px; top: 76px; width: 7.5px; height: 29px; background: var(--accent, #c8963e); font-size: 44px;"></div>
+    <h1 style="font-family: var(--font-display); font-style: normal; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--gray-medium); letter-spacing: 0; margin: 0;">The palette and the type.</h1>
+    <div class="swatches">
+      <div class="sw"><div style="background: var(--brand, #1f6fb2);"></div><p><b>Brand blue</b>--brand &middot; links, bands, buttons</p></div>
+      <div class="sw"><div style="background: var(--accent, #c8963e);"></div><p><b>Accent</b>--accent &middot; the headline hook</p></div>
+      <div class="sw"><div style="background: var(--ecru);"></div><p><b>Ecru</b>--ecru &middot; quiet panels</p></div>
+      <div class="sw"><div style="background: var(--paper);"></div><p><b>Paper</b>--paper &middot; the page</p></div>
+      <div class="sw"><div style="background: var(--gray-medium);"></div><p><b>Medium Gray</b>--gray-medium &middot; headlines</p></div>
+      <div class="sw"><div style="background: var(--gray-dark);"></div><p><b>Dark Gray</b>--gray-dark &middot; body copy</p></div>
+    </div>
+    <div class="pairs">
+      <div class="pair"><small>Headline &middot; body</small><div style="font-family: var(--font-display); font-weight: 500; font-size: 30px; line-height: 1.2; color: var(--gray-medium);">Wake up to the county.</div><p style="font-size: 15px; line-height: 1.55; margin: 12px 0 0;">the display font (medium) over the body font: the brand guide&rsquo;s default for every piece.</p></div>
+      <div class="pair"><small>Subhead &middot; body</small><div style="font-family: var(--font-display); font-weight: 400; font-size: 26px; line-height: 1.25; color: var(--gray-medium);">Six event spaces, one roof.</div><p style="font-size: 15px; line-height: 1.55; margin: 12px 0 0;">the display font (regular) for subheads, with the same body.</p></div>
+      <div class="pair"><small>Information</small><div style="font-family: var(--font-display); font-style: italic; font-weight: 400; font-size: 18px; line-height: 1.4; color: var(--gray-dark);">Breakfast 6:30&ndash;10:30 a.m. in Vistas.</div><p style="font-size: 15px; line-height: 1.55; margin: 12px 0 0;">the display font (italic) for information, small.</p></div>
+    </div>
+    <div style="display: flex; justify-content: space-between; margin-top: 24px; font-size: 12px; color: var(--gray-medium);"><span>Your Company</span><span>&copy; 2026 Your Company. All rights reserved.</span></div>
+  </article>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{ &quot;$preview&quot;: { &quot;width&quot;: 1540, &quot;height&quot;: 1000 } }">
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

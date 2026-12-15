@@ -1,0 +1,15 @@
+# Your designs (large; each project keeps its own history in .studio/)
+projects/
+# Your settings and keys: on this PC only
+studio-settings.json
+studio-secrets.json
+studio-phone.json
+# Skills added from GitHub in the studio
+skills/
+# Runtime files
+.runtime.json
+studio.log
+__pycache__/
+*.pyc
+*.studio-tmp
+*.render-tmp.png

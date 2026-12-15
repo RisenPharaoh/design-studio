@@ -1,0 +1,87 @@
+# Design Studio
+
+Open your Claude Design projects on your own PC and keep working on them, with Claude Code, Codex or a model you run yourself.
+
+Standalone Claude Design (claude.ai/design) closed on December 14, 2026. If you downloaded your projects as ZIPs, Design Studio opens them unchanged, renders their pages with the page runtime each export already carries (`support.js`), and gives you the editing tools around them: a project chat that changes the files, Tweaks, comments, version history with Undo, print and PDF, PowerPoint and PNG export, and more.
+
+> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. Design Studio contains no code from Claude Design's closed-source editor: it reproduces the tools from how the exported pages talk to their host.
+
+## What you need
+
+- Windows 10 or 11.
+- Python 3.10 or newer (3.12 recommended). Standard library only: nothing to `pip install` for the core.
+- Microsoft Edge (or Chrome), used headless for thumbnails, page pictures, PDF and PowerPoint export.
+- For the AI chat, one of these engines (choose it in **Settings › AI engine**):
+  - **Claude Code**, installed and signed in (`claude auth login`).
+  - **Codex**: the Codex app from the Microsoft Store, or the Codex CLI (`npm install -g @openai/codex`), signed in.
+  - **Your own model** on this PC: an OpenAI-compatible server (llama.cpp's `llama-server`, LM Studio, vLLM), Ollama, or a command.
+  - Or the Claude API (`pip install anthropic`), or the request queue (Claude in the desktop app answers).
+
+## Start it
+
+```
+git clone https://github.com/RisenPharaoh/design-studio.git
+cd design-studio
+py -3.12 studio.py --open
+```
+
+It listens only on this PC, at `http://127.0.0.1:8765/`. Projects live in `projects/` (not in git). To bring in a Claude Design export, use **Import a Claude Design export…** at the foot of the home page, or:
+
+```
+py -3.12 studio.py --import "C:\path\to\Claude Design projects.zip"
+```
+
+`Start Design Studio.bat` starts it with a console window; `launch.pyw` (run with `pythonw`) starts it hidden and opens it in its own app window, which is what a desktop shortcut should run. **Quit** in the top bar stops it.
+
+## What it does
+
+- **Home page**: a composer ("What should we create?") with the design system's templates and Claude Design's kinds (Slides, Document, Animation, 3D object, HTML email, Landing page, Social media, Data visualization and more), then your projects, design systems and templates as a table or grid, with search, groups, favorites and an archive. A **Settings** tab holds the AI engine and the other settings.
+- **Editing**: Interact, Select, Text (type straight into the page), Edit (font, colour, spacing, size, with the design system's tokens), Comment (pinned notes and threads), Markup (draw on the page and send it to the AI), and a sketch pad.
+- **Chat**: several chats per project, each continuing its own conversation. A message carries the open page, the selected element, comments and attached files; the AI may answer, change files or make new pages, sees the page before and after, and checks its own work. Every file it changes keeps its earlier version, so Undo steps back one message. Questions come back as a small form; next steps as buttons.
+- **Tweaks**: a page's props as controls, as in Claude Design's own panel; changes can be saved into the page.
+- **History**: every change keeps the version before it, with a picture; compare, preview and restore.
+- **Output**: print and PDF at true paper size, PNG per page or element, PowerPoint (pictures, or editable text), one standalone HTML file, a hand-off ZIP for developers, the project ZIP, and MP4 video of animations.
+- **Phone access**: turn it on to use the studio from a phone on the same Wi-Fi, paired by QR code.
+
+## AI engines
+
+Choose the engine in the home page's **Settings** tab. The choice is saved and lasts across restarts.
+
+| Engine | How it works |
+|---|---|
+| Claude Code | Runs `claude -p` headless in the project folder, briefed as the project's design assistant (`prompts/assistant.md`). It reads and changes files itself; the studio shows it the page before and after its edit, measures the page, and lets it fix what it broke. One conversation per chat. |
+| Codex | Runs `codex exec --json` the same way, in Codex's `workspace-write` sandbox (it may change files only in the project folder, with no network). Found on PATH, as the npm CLI, or inside the Codex app from the Microsoft Store. |
+| My own LLM | A model on this PC only: its address must be 127.0.0.1 or localhost, and the studio sends it nothing else over the network. With an OpenAI-compatible server it works through tool calls the studio runs for it (list, read, edit and write project files, picture a page, the brand audit, ask you a question), up to a step limit per message; a server without tools answers with JSON edits. A key, if your server needs one, is typed in Settings and kept sealed with Windows' DPAPI in `studio-secrets.json` (never in git, never sent back to the browser). |
+| Claude API | The `anthropic` SDK: returns its reply and exact file edits. |
+| Request queue | The message waits in `.studio/requests/`; Claude in the desktop app answers it. |
+
+Every file an engine makes or changes records which engine and model did it: in the project's `.studio/authors.json`, and in an HTML page as a comment after the doctype (`<!-- made-by: engine="codex" model="…" action="edited" … -->`, never shown or printed). The Files tab and History show it.
+
+## Your brand
+
+Each project follows its own design system's `CLAUDE.md`, `SKILL.md` and `README.md` (the files Claude Design wrote for its assistant). `studio_brand.py` is where a copy of the studio can be made a particular brand's: which design systems count as the house brand, a brand audit to run on its pages, the lines the AI is given, and the Letter page new projects start from. As shipped it has no house brand.
+
+## Files
+
+- `studio.py`: the local server (standard library only); `studio_ai.py`: the AI engines, the local model's tool loop and the record of who made each file; `studio_engines.py`: Codex, your own model and its sealed key; `studio_brand.py`: the house brand (none as shipped).
+- `studio_render.py`: headless rendering; `studio_kinds.py` and `starters/`: the kinds and the files they start from; `studio_pptx.py`, `studio_qr.py`, `studio_research.py`, `studio_skills.py`: PowerPoint, QR codes, a page's web research, skills from GitHub.
+- `app/`: the editor (`index.html`, `studio.js`, `studio.css`) and `host-shim.js`, injected into pages shown in the canvas.
+- `prompts/assistant.md`: the design assistant's brief.
+- `studio-settings.json` (made on first save, not in git): port, engine, model and the engines' settings.
+- `projects/` (not in git): your projects. Each keeps its history, chats, comments and requests in its own `.studio/` folder.
+
+## Tests
+
+`tests/test_public.py` starts a second studio in sandbox mode on a temporary folder (its own sample design system and project), drives it through its HTTP API, and never touches your projects, settings or running studio. It uses stand-ins for Claude Code, Codex and a local model server, so no account is needed. Run it from PowerShell (Edge's headless mode does not start from Git Bash):
+
+```
+py -3.12 -B tests\test_public.py
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Keep the core on Python's standard library, keep the editor dependency-free, and add a test to `tests/test_public.py` for what you change.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

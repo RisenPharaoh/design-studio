@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-preview" content="1344x784">
+<title>3D object</title>
+<!-- @template name="3D object" description="A 3D object in three-d-stage on a 1280 x 720 stage: studio lighting, a framed camera, drag to turn, scroll to zoom, and OBJ + MTL or GLB downloads; three.js comes from the internet (jsDelivr)" -->
+<link rel="stylesheet" href="{base}colors_and_type.css">
+<style>
+  html, body { margin: 0; background: #eceae3; }
+  * { box-sizing: border-box; }
+  .wrap { display: flex; flex-direction: column; align-items: center; padding: 32px 0; }
+  .stage { flex: none; width: 1280px; height: 720px; box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; font-family: var(--font-sans); color: var(--gray-dark); }
+  three-d-stage { position: absolute; inset: 0; width: 1280px; height: 720px; }
+  .label { position: absolute; left: 64px; top: 56px; pointer-events: none; }
+  .legal { position: absolute; left: 64px; bottom: 26px; font-size: 12px; color: var(--gray-medium); pointer-events: none; }
+  @media print { .wrap { padding: 0; } .stage { box-shadow: none; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div class="wrap">
+  <article class="stage" data-screen-label="3D object">
+    <three-d-stage id="viewer" name="3D object" autorotate empty="No model yet. Describe the object in the chat, and Claude builds it here."></three-d-stage>
+    <!-- headline the display font (medium) 40 px, lh 1.2; hook for "A" (.570 em): top = round((0.6 - 0.346) x 40) = 10, height = round(0.656 x 40) = 26, width = 22.8 / 3 -> 7.5 -->
+    <div class="label">
+      <div style="position: absolute; left: -64px; top: 10px; width: 7.5px; height: 26px; background: var(--accent, #c8963e); font-size: 40px;"></div>
+      <h1 style="font-style: normal; letter-spacing: 0; margin: 0; font-family: var(--font-display); font-weight: 500; font-size: 40px; line-height: 1.2; color: var(--gray-medium);">A new 3D object.</h1>
+    </div>
+    <span class="legal">Your Company &middot; &copy; 2026 Your Company. All rights reserved.</span>
+  </article>
+</div>
+<script type="module" src="three-d-stage.js"></script>
+<script type="module">
+import * as THREE from 'three';
+await customElements.whenDefined('three-d-stage');
+const stage = document.getElementById('viewer');
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#808080';
+
+// The model goes here, and the page starts with none: no sample object to build on or to leave behind.
+// Build the object asked for as a THREE.Group, in metres: compose three.js shapes, name every mesh and every
+// material, a small palette of 3 to 5 materials from the brand's colours (css('--brand'), css('--accent')...),
+// then show it with stage.setObject(group). Until then the stage says it has no model yet.
+</script>
+<script>
+// If three.js cannot load (no internet) or WebGL is off, say so instead of leaving the stage blank.
+setTimeout(() => { const s = document.getElementById('viewer'); if (s && !s.renderer) { const m = document.createElement('p'); m.style.cssText = 'position:absolute;inset:0;margin:0;display:flex;align-items:center;justify-content:center;font:16px system-ui;color:#777'; m.textContent = 'The 3D model could not load: three.js comes from the internet (cdn.jsdelivr.net) and needs WebGL.'; s.parentNode.appendChild(m); } }, 9000);
+</script>
+</body>
+</html>

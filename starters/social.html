@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-preview" content="3600x2200">
+<title>Social media</title>
+<!-- @template name="Social media" description="Social posts at their exact sizes, side by side: a 1080 x 1080 square post, a 1080 x 1350 portrait post and a 1080 x 1920 story; Export > PNG images downloads each at its size" -->
+<link rel="stylesheet" href="{base}colors_and_type.css">
+<link rel="stylesheet" href="{base}watercolor.css">
+<style>
+  image-slot:not(:defined) { visibility: hidden; }
+  html, body { margin: 0; background: #eceae3; }
+  * { box-sizing: border-box; }
+  .board { display: flex; align-items: flex-start; gap: 80px; padding: 80px; width: max-content; }
+  .unit { display: flex; flex-direction: column; gap: 18px; }
+  .unit-label { font-family: var(--font-sans); font-size: 22px; color: var(--gray-medium); }
+  .frame { flex: none; position: relative; overflow: hidden; background: var(--paper); box-shadow: 0 18px 50px rgba(64,64,65,0.16); font-family: var(--font-sans); color: var(--gray-dark); }
+  .frame image-slot { position: absolute; left: 0; top: 0; width: 100%; }
+  .frame h1, .frame h2 { font-style: normal; letter-spacing: 0; font-family: var(--font-display); font-weight: 500; color: var(--gray-medium); margin: 0; }
+  .frame .legal { position: absolute; left: 72px; bottom: 44px; font-size: 22px; color: var(--gray-medium); }
+  .frame .logo { position: absolute; right: 72px; bottom: 40px; height: 44px; width: auto; }
+</style>
+</head>
+<body>
+<div class="board">
+
+  <!-- Square post. Headline the display font (medium) 88 px, lh 1.1; hook for "A" (.570 em): top = round((0.55 - 0.346) x 88) = 18, height = round(0.656 x 88) = 58, width = 50.2 / 3 -> 16.5 -->
+  <div class="unit">
+    <article class="frame" data-screen-label="Post 1080 x 1080" style="width: 1080px; height: 1080px;">
+      <image-slot id="post-square" placeholder="Drop a photo" style="height: 620px;"></image-slot>
+      <div style="position: absolute; left: 72px; right: 72px; top: 680px;">
+        <div style="position: absolute; left: -72px; top: 18px; width: 16.5px; height: 58px; background: var(--accent, #c8963e); font-size: 88px;"></div>
+        <h1 style="font-size: 88px; line-height: 1.1;">A headline.</h1>
+        <p style="font-family: var(--font-display); font-size: 36px; line-height: 1.3; color: var(--gray-medium); margin: 18px 0 0;">One line of detail.</p>
+      </div>
+      <span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span>
+    </article>
+    <span class="unit-label">Post &middot; 1080 &times; 1080</span>
+  </div>
+
+  <!-- Portrait post, Headline the display font (medium) 88 px: same hook as above -->
+  <div class="unit">
+    <article class="frame" data-screen-label="Post 1080 x 1350" style="width: 1080px; height: 1350px;">
+      <image-slot id="post-portrait" placeholder="Drop a photo" style="height: 820px;"></image-slot>
+      <div style="position: absolute; left: 72px; right: 72px; top: 890px;">
+        <div style="position: absolute; left: -72px; top: 18px; width: 16.5px; height: 58px; background: var(--accent, #c8963e); font-size: 88px;"></div>
+        <h1 style="font-size: 88px; line-height: 1.1;">A headline.</h1>
+        <p style="font-family: var(--font-display); font-size: 36px; line-height: 1.3; color: var(--gray-medium); margin: 18px 0 0;">One line of detail.</p>
+      </div>
+      <span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span>
+    </article>
+    <span class="unit-label">Portrait post &middot; 1080 &times; 1350</span>
+  </div>
+
+  <!-- Story. Headline the display font (medium) 104 px, lh 1.08; hook for "A" (.570 em): top = round((0.54 - 0.346) x 104) = 20, height = round(0.656 x 104) = 68, width = 59.3 / 3 -> 20 -->
+  <div class="unit">
+    <article class="frame" data-screen-label="Story 1080 x 1920" style="width: 1080px; height: 1920px;">
+      <image-slot id="story" placeholder="Drop a tall photo" style="height: 1150px;"></image-slot>
+      <div style="position: absolute; left: 80px; right: 80px; top: 1230px;">
+        <div style="position: absolute; left: -80px; top: 20px; width: 20px; height: 68px; background: var(--accent, #c8963e); font-size: 104px;"></div>
+        <h1 style="font-size: 104px; line-height: 1.08;">A headline.</h1>
+        <p style="font-family: var(--font-display); font-size: 42px; line-height: 1.3; color: var(--gray-medium); margin: 22px 0 0;">One line of detail.</p>
+      </div>
+      <span class="legal" style="bottom: 250px;">Your Company</span>
+      <span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span>
+    </article>
+    <span class="unit-label">Story &middot; 1080 &times; 1920 (keep text above the bottom 250 px)</span>
+  </div>
+
+</div>
+<p style="margin: 0 80px 80px; font-family: var(--font-sans); font-size: 18px; color: var(--gray-medium);">&copy; 2026 Your Company. All rights reserved.</p>
+<script src="image-slot.js"></script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-preview" content="1440x960">
+<title>Data visualization</title>
+<!-- @template name="Data visualization" description="An interactive chart on a 1280 x 800 board in the brand, drawn with d3 (from the internet, jsDelivr): hover for values, drag and scroll to zoom, PNG and SVG downloads; the data sits in one DATA array with its source" -->
+<link rel="stylesheet" href="{base}colors_and_type.css">
+<style>
+  html, body { margin: 0; background: #eceae3; }
+  * { box-sizing: border-box; }
+  .wrap { display: flex; justify-content: center; padding: 40px 0; }
+  .board { flex: none; width: 1280px; height: 800px; background: var(--paper); box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; font-family: var(--font-sans); color: var(--gray-dark); padding: 64px 72px 56px; display: flex; flex-direction: column; }
+  .board h1 { font-style: normal; letter-spacing: 0; font-family: var(--font-display); font-weight: 500; font-size: 44px; line-height: 1.15; color: var(--gray-medium); margin: 0; }
+  .board .sub { font-family: var(--font-display); font-size: 22px; color: var(--gray-medium); margin: 8px 0 0; }
+  #chart { position: relative; flex: 1; margin-top: 28px; }
+  #chart svg { display: block; width: 100%; height: 100%; }
+  #chart .axis text { font-family: var(--font-sans); font-size: 14px; fill: var(--gray-medium); }
+  #chart .axis path, #chart .axis line { stroke: var(--gray-border); }
+  #chart .grid line { stroke: var(--gray-border); stroke-opacity: .6; }
+  .tip { position: absolute; pointer-events: none; padding: 8px 12px; border-radius: 6px; background: var(--gray-dark); color: #fff; font-size: 14px; line-height: 1.35; opacity: 0; transition: opacity .12s; white-space: nowrap; }
+  .tools { position: absolute; right: 72px; top: 64px; display: flex; gap: 8px; }
+  .tools button { height: 32px; padding: 0 12px; border: 1px solid var(--gray-border); border-radius: 6px; background: #fff; font: 13px var(--font-sans); color: var(--gray-dark); cursor: pointer; }
+  .foot { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 18px; font-size: 13px; color: var(--gray-medium); }
+  .foot img { height: 26px; width: auto; display: block; }
+  @media print { .wrap { padding: 0; } .board { box-shadow: none; } .tools { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- headline the display font (medium) 44 px, lh 1.15; hook for "A" (.570 em): top = 64 + round((0.575 - 0.346) x 44) = 74, height = round(0.656 x 44) = 29, width = 25.1 / 3 -> 8.5 -->
+  <article class="board" data-screen-label="Chart">
+    <div style="position: absolute; left: 0; top: 74px; width: 8.5px; height: 29px; background: var(--accent, #c8963e); font-size: 44px;"></div>
+    <h1>A chart title that states the finding.</h1>
+    <p class="sub">What is measured, where and when.</p>
+    <div class="tools"><button type="button" id="reset">Reset zoom</button><button type="button" id="png">PNG</button><button type="button" id="svg">SVG</button></div>
+    <div id="chart"><div class="tip" id="tip"></div></div>
+    <div class="foot"><span id="source">Source: [where the numbers come from, with the date]. Your Company &middot; &copy; 2026 Your Company. All rights reserved.</span><span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span></div>
+  </article>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script>
+// The data: one row per point, with its label and value. Replace with real figures and name the source above.
+const DATA = [
+  { label: 'Jan', value: 42 }, { label: 'Feb', value: 48 }, { label: 'Mar', value: 61 }, { label: 'Apr', value: 66 },
+  { label: 'May', value: 74 }, { label: 'Jun', value: 83 }, { label: 'Jul', value: 88 }, { label: 'Aug', value: 86 },
+  { label: 'Sep', value: 72 }, { label: 'Oct', value: 69 }, { label: 'Nov', value: 58 }, { label: 'Dec', value: 55 }
+];
+const UNIT = '%';
+
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const box = document.getElementById('chart'), tip = document.getElementById('tip');
+if (!window.d3) { box.textContent = 'The chart could not load: d3 comes from the internet (cdn.jsdelivr.net).'; }
+else draw();
+
+function draw() {
+  const W = box.clientWidth, H = box.clientHeight, m = { t: 10, r: 10, b: 40, l: 56 };
+  const svg = d3.select(box).append('svg').attr('viewBox', [0, 0, W, H]).attr('xmlns', 'http://www.w3.org/2000/svg');
+  const x = d3.scaleBand().domain(DATA.map(d => d.label)).range([m.l, W - m.r]).padding(0.28);
+  const y = d3.scaleLinear().domain([0, d3.max(DATA, d => d.value) * 1.12]).nice().range([H - m.b, m.t]);
+  const gx = svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`);
+  const gy = svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`);
+  const grid = svg.append('g').attr('class', 'grid');
+  svg.append('clipPath').attr('id', 'clip').append('rect').attr('x', m.l).attr('y', 0).attr('width', W - m.l - m.r).attr('height', H);
+  const bars = svg.append('g').attr('clip-path', 'url(#clip)').selectAll('rect').data(DATA).join('rect')
+    .attr('rx', 3).attr('fill', css('--brand'));
+  function render(xs) {
+    gx.call(d3.axisBottom(xs).tickSizeOuter(0));
+    gy.call(d3.axisLeft(y).ticks(6).tickFormat(v => v + UNIT).tickSizeOuter(0));
+    grid.call(d3.axisLeft(y).ticks(6).tickSize(-(W - m.l - m.r)).tickFormat('')).attr('transform', `translate(${m.l},0)`).select('.domain').remove();
+    bars.attr('x', d => xs(d.label)).attr('width', xs.bandwidth()).attr('y', d => y(d.value)).attr('height', d => y(0) - y(d.value));
+  }
+  render(x);
+  bars.on('pointermove', (e, d) => {
+    const r = box.getBoundingClientRect();
+    tip.textContent = d.label + ': ' + d.value + UNIT;
+    tip.style.left = (e.clientX - r.left + 14) + 'px'; tip.style.top = (e.clientY - r.top - 34) + 'px'; tip.style.opacity = 1;
+    d3.select(e.currentTarget).attr('fill', css('--accent'));
+  }).on('pointerleave', e => { tip.style.opacity = 0; d3.select(e.currentTarget).attr('fill', css('--brand')); });
+  const zoom = d3.zoom().scaleExtent([1, 6]).translateExtent([[m.l, 0], [W - m.r, H]]).extent([[m.l, 0], [W - m.r, H]])
+    .on('zoom', e => { const xs = x.copy().range([m.l, W - m.r].map(v => e.transform.applyX(v))); render(xs); });
+  svg.call(zoom);
+  document.getElementById('reset').onclick = () => svg.transition().duration(400).call(zoom.transform, d3.zoomIdentity);
+  const file = (document.querySelector('h1').textContent || 'chart').replace(/[^\w\- ]+/g, '').trim() || 'chart';
+  const svgText = () => {
+    const c = svg.node().cloneNode(true);
+    const st = document.createElement('style');
+    st.textContent = `text{font-family:${css('--font-sans') || 'sans-serif'};font-size:14px;fill:${css('--gray-medium')}} .axis path,.axis line,.grid line{stroke:${css('--gray-border')}}`;
+    c.insertBefore(st, c.firstChild);
+    return new XMLSerializer().serializeToString(c);
+  };
+  const save = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000); };
+  document.getElementById('svg').onclick = () => save(new Blob([svgText()], { type: 'image/svg+xml' }), file + '.svg');
+  document.getElementById('png').onclick = () => {
+    const img = new Image();
+    img.onload = () => { const c = document.createElement('canvas'); c.width = W * 2; c.height = H * 2; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height); c.toBlob(b => save(b, file + '.png')); };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText());
+  };
+}
+</script>
+</body>
+</html>
