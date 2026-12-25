@@ -1,6 +1,29 @@
 """QR codes for Design Studio's phone pairing: the text in byte mode at error correction level M, versions 1 to 10
-(up to 213 bytes), drawn as an SVG. Standard library only. Written for the studio from the QR code standard
-(ISO/IEC 18004): Reed-Solomon over GF(256), the function patterns, the zigzag data path and the eight masks."""
+(up to 213 bytes), drawn as an SVG. Standard library only. Much of this file follows Project Nayuki's library, cut down
+to what the studio needs: the error correction, the check bits, the function patterns, the format and version bits, the
+masks and the zigzag data path. It is used under the MIT license below. The QR code standard is ISO/IEC 18004.
+
+QR Code generator library (Python)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.
+"""
 
 # Level M, versions 1 to 10: (error correction codewords per block, ((blocks, data codewords per block), ...))
 _BLOCKS = {

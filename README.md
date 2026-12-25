@@ -2,9 +2,9 @@
 
 Open your Claude Design projects on your own PC and keep working on them, with Claude Code, Codex or a model you run yourself.
 
-Standalone Claude Design (claude.ai/design) closed on December 14, 2026. If you downloaded your projects as ZIPs, Design Studio opens them unchanged, renders their pages with the page runtime each export already carries (`support.js`), and gives you the editing tools around them: a project chat that changes the files, Tweaks, comments, version history with Undo, print and PDF, PowerPoint and PNG export, and more.
+Standalone Claude Design (claude.ai/design) closed on December 14, 2026. Claude Design continues inside Claude, and [Anthropic's guide](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude) says how to move an old project there or download it. Design Studio is for projects you downloaded as ZIPs and want to keep working on as files on your own PC. It opens them unchanged, renders their pages with the page runtime each export already carries (`support.js`), and gives you the editing tools around them: a project chat that changes the files, Tweaks, comments, version history with Undo, print and PDF, PowerPoint and PNG export, and more.
 
-> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. Design Studio contains no code from Claude Design's closed-source editor: it reproduces the tools from how the exported pages talk to their host.
+> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. It is modelled on Claude Design: its look and its tools follow claude.ai/design as it was in early December 2026, and its template names and some of its wording come from there, partly from the site's styles and client code. Its code was written for this project, except where the credits below say otherwise.
 
 ## What you need
 
@@ -57,9 +57,9 @@ py -3.12 studio.py --projects trial\projects --open
 
 - **Home page**: a composer ("What should we create?") with the design system's templates and Claude Design's kinds (Slides, Document, Animation, 3D object, HTML email, Landing page, Social media, Data visualization and more), then your projects, design systems and templates as a table or grid, with search, groups, favorites and an archive. A **Settings** tab holds the AI engine and the other settings.
 - **Editing**: Interact, Select, Text (type straight into the page), Edit (font, colour, spacing, size, with the design system's tokens), Comment (pinned notes and threads), Markup (draw on the page and send it to the AI), and a sketch pad.
-- **Chat**: several chats per project, each continuing its own conversation. A message carries the open page, the selected element, comments and attached files; the AI may answer, change files or make new pages, sees the page before and after, and checks its own work. Every file it changes keeps its earlier version, so Undo steps back one message. Questions come back as a small form; next steps as buttons.
+- **Chat**: several chats per project, each continuing its own conversation. A message carries the open page, the selected element, comments and attached files; the AI may answer, change files or make new pages, sees the page before and after, and checks its own work. Every text file it changes keeps its earlier version, so Undo steps back one message. Pictures it overwrites or deletes are not kept. Questions come back as a small form; next steps as buttons.
 - **Tweaks**: a page's props as controls, as in Claude Design's own panel; changes can be saved into the page.
-- **History**: every change keeps the version before it, with a picture; compare, preview and restore.
+- **History**: every change to a page or another text file keeps the version before it, with a picture; compare, preview and restore.
 - **Output**: print and PDF at true paper size, PNG per page or element, PowerPoint (pictures, or editable text), one standalone HTML file, a hand-off ZIP for developers, the project ZIP, and MP4 video of animations.
 - **Phone access**: turn it on to use the studio from a phone on the same Wi-Fi, paired by QR code.
 
@@ -111,3 +111,8 @@ Issues and pull requests are welcome. Keep the core on Python's standard library
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Credits
+
+- QR codes: much of `studio_qr.py` follows [Project Nayuki's QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) (MIT; its notice is in the file).
+- Not included here, loaded from the internet only by the pages and exports that use them: [three.js](https://threejs.org) (MIT) for 3D objects, [d3](https://d3js.org) (ISC) for charts and [Mediabunny](https://mediabunny.dev) (MPL-2.0) for MP4 video. Claude Design's own pages load React the same way.

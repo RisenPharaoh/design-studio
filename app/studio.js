@@ -1380,7 +1380,7 @@
         el('div', { class: 'sys-item', onclick: () => go(S.project, base + 'watercolor.css') },
           el('div', { class: 'row' }, el('strong', { text: 'Watercolor wash' }), el('div', { class: 'spacer' }),
             el('button', { class: 'link', text: 'Copy code', title: 'Copy the two lines that add it to a template', onclick: e => { e.stopPropagation(); navigator.clipboard.writeText(snippet); toast('Copied. Paste into a template in the Code tab, or ask Claude in the chat to add a watercolor wash.'); } })),
-          el('div', { class: 'd', text: 'Partial or full-bleed watercolor with an eased fade to paper. Swatch, size, fade and on/off can be Tweaks. Used by the In-Room Dining Card.' })));
+          el('div', { class: 'd', text: 'Partial or full-bleed watercolor with an eased fade to paper. Swatch, size, fade and on/off can be Tweaks.' })));
     }
     const groups = {};
     for (const c of m.cards) (groups[c.group || 'Cards'] = groups[c.group || 'Cards'] || []).push(c);
