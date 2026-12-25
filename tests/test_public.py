@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 import zipfile
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -318,6 +319,38 @@ class T6Import(unittest.TestCase):
         self.assertEqual(len(r["added"]), len(sample.DESIGNS))
         self.assertIn("Hours? summer as Hours_ summer (2)", r["message"])
         self.assertLessEqual(set(r["added"]), {p["id"] for p in get("projects")["projects"]})
+
+
+class T7Phone(unittest.TestCase):
+    """Phone access. In a sandbox its listener answers on 127.0.0.1 only, never on the network."""
+
+    def test_a_paired_phone_cannot_do_what_only_the_pc_may(self):
+        port = int(post("phone/on", {})["address"].rsplit(":", 1)[1])
+        self.addCleanup(post, "phone/off", {})
+
+        def ask(path, cookie="", method="GET", body=None):
+            c = HTTPConnection("127.0.0.1", port, timeout=30)
+            try:
+                c.request(method, path, json.dumps(body or {}) if method == "POST" else None, {"Cookie": cookie, "X-Studio": "1"})
+                r = c.getresponse()
+                r.read()
+                return r.status, r.getheader("Set-Cookie") or ""
+            finally:
+                c.close()
+
+        self.assertEqual(ask("/api/projects")[0], 401, "a phone that is not paired")
+        status, cookie = ask("/pair?code=" + post("phone/pair", {})["pairing"]["code"])
+        self.assertEqual(status, 303)
+        cookie = cookie.split(";")[0]
+        self.assertEqual(ask("/api/projects", cookie)[0], 200)
+        note = {"project": PROJECT, "path": "from-the-phone.txt", "content": "Saved on the phone."}
+        self.assertEqual(ask("/api/file", cookie, "POST", note)[0], 200, "a paired phone can work on designs")
+        self.assertEqual(disk(PROJECT, "from-the-phone.txt"), "Saved on the phone.")
+        for api in ("settings", "import", "openwin", "claude-signin", "codex-signin", "engine/key", "engine/test", "engine/start",
+                    "report", "phone/on", "phone/off", "phone/pair", "phone/forget", "shutdown"):
+            self.assertEqual(ask("/api/" + api, cookie, "POST")[0], 403, api)
+            for other in ("/xyz/", "/API/", "/apix", "/api%2F"):   # phone_gate checks /api/ addresses: no other one may reach the same route
+                self.assertEqual(ask(other + api, cookie, "POST")[0], 404, other + api)
 
 
 if __name__ == "__main__":

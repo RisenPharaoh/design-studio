@@ -2227,6 +2227,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_post(self):
         u = urlparse(self.path)
+        if not u.path.startswith("/api/"):   # phone_gate checks /api/ addresses only, so no POST route may answer at another one
+            raise StudioError("not found", 404)
         api = u.path[5:]
         if api == "upload":
             # Raw file body; project, folder and file name come in the query string.
