@@ -26,6 +26,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from test_archives import Archives, sample  # noqa: F401 - the archive tests run with these
+
 ROOT = Path(__file__).resolve().parent.parent
 DS = "Sample Design System"
 PROJECT = "Sample Project"
@@ -308,6 +310,14 @@ class T5Engines(unittest.TestCase):
         self.assertEqual(len(self.llm.requests), 6, "five tool calls, then the answer")
         self.assertIn('<!-- made-by: engine="local-llm" model="local-test"', disk(PROJECT, PAGE))
         post("undo", {"project": PROJECT, "path": PAGE})
+
+
+class T6Import(unittest.TestCase):
+    def test_the_home_page_is_told_what_an_import_did(self):
+        r = post("import", {"zipPath": str(sample.write_zip(S["tmp"] / "Designs.zip", sample.several(sample.DESIGNS)))})
+        self.assertEqual(len(r["added"]), len(sample.DESIGNS))
+        self.assertIn("Hours? summer as Hours_ summer (2)", r["message"])
+        self.assertLessEqual(set(r["added"]), {p["id"] for p in get("projects")["projects"]})
 
 
 if __name__ == "__main__":

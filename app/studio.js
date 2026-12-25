@@ -938,12 +938,14 @@
     const zipPath = $('#importPath').value.trim().replace(/^"|"$/g, '');
     if (!zipPath) return;
     $('#importMsg').textContent = 'Importing…';
+    $('#importBtn').disabled = true;   // a second click would unpack the same ZIP at the same time
     try {
       const r = await api('import', { zipPath });
-      $('#importMsg').textContent = 'Imported: ' + (r.added.join(', ') || 'nothing new') + (r.skipped.length ? '. Already here: ' + r.skipped.join(', ') : '');
+      $('#importMsg').textContent = r.message;
       HOME.allTemplates = null;
       showHome();
     } catch (e) { $('#importMsg').textContent = e.message; }
+    $('#importBtn').disabled = false;
   };
 
   // ------------------------------------------------------------ engine

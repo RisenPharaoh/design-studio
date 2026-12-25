@@ -29,6 +29,7 @@ import time
 import uuid
 import webbrowser
 import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -1527,58 +1528,156 @@ def new_design(project, name, from_ds=None, from_path=None, kind=None):
 
 # ---------------------------------------------------------------- import
 
+EXPORT_FILES = {".thumbnail", "support.js", "_ds_manifest.json", "canvas.json"}   # Claude Design puts these at the top of a project
+
+
+def _zip_projects(z):
+    """The projects of a ZIP: ({folder: [(entry, its path in the folder)]}, [paths in no project]), folders and paths as
+    tuples of names. On the way down to a file, its project starts at the first folder that looks like one:
+    - it holds one of the export's own files (in a single project's download that is the ZIP itself), or
+    - it is named "project" (as in the hand-off bundle, and in "<Project name>/project/<files>"), or
+    - it holds a page, or
+    - it has pages further down, beside things that are none (a site zipped by hand).
+    Some folders are only the wrapping of projects: one around a "project" folder that has the export's own files (if it
+    has such files too, only when that one is right inside it); and, of the last kind, also one around a "project" folder
+    with a page somewhere in it, or with two or more downloads right inside it."""
+    files = {}   # by entry, so one stored twice counts once (its newest copy is the one read)
+    for info in z.infolist():
+        name = info.filename
+        if not (info.flag_bits & 0x800 or name.isascii()):   # not marked as UTF-8, so read as cp437; many tools only forget the mark
+            try:
+                name = name.encode("cp437").decode("utf-8")
+            except UnicodeError:
+                pass
+        p = tuple(x for x in name.split("/") if x not in ("", "."))
+        if p and not name.endswith("/") and "__MACOSX" not in p and p[-1] != ".DS_Store":   # not a folder, nor a Mac's own notes
+            files[info.filename] = p
+    paths = set(files.values())
+    pages = {p for p in paths if p[-1].lower().endswith(".html")}
+    beside_pages = {p[:-1] for p in pages}
+    paged = {p[:i] for p in pages for i in range(len(p) + 1)}   # the pages, and every folder with a page somewhere in it
+    own = {p[:-1] for p in paths if p[-1] in EXPORT_FILES}
+    named = {p[:p.index("project") + 1] for p in paths if "project" in p[:-1]}
+
+    def around(folders):
+        return {f[:i] for f in folders for i in range(len(f))}
+    starts = named | (own - {f[:-1] for f in named & own}) | (beside_pages - around(named & own))
+    downloads = [f[:-1] for f in own & beside_pages if f]
+    wrapping = around(named & (own | paged)) | {f for f in downloads if downloads.count(f) > 1}
+    starts |= {p[:i] for p in paths for i in range(len(p)) if p[:i] in paged and p[:i + 1] not in paged} - wrapping
+    bundles = {f[:-1] for f in named & (own | paged)} - starts   # what lies beside "project" there (a README, the chats) is no project
+    projects, left = {}, []
+    for entry, p in files.items():
+        i = next((i for i in range(len(p)) if p[:i] in starts or p[:i] in bundles and p[i] != "project"), None)
+        if i is None or p[:i] in bundles:
+            left.append("/".join(p))
+        else:
+            projects.setdefault(p[:i], []).append((entry, p[i:]))
+    return projects, left
+
+
+def _own_names(wanted, used=(), ext=r"$"):
+    """A name of its own for each of the names wanted: that one where it is free, else "name (2)", "name (3)"... with the
+    number before what `ext` matches. Compared in lower case: Windows sees "Logo.svg" and "logo.svg" as one file."""
+    used, out = set(used), {}
+    for i, name in enumerate(wanted):   # everyone who can have their name gets it before any number is given out
+        if name.lower() not in used:
+            used.add(name.lower())
+            out[i] = name
+    for i, name in enumerate(wanted):
+        if i not in out:
+            cut, n = re.search(ext, name).start(), 2
+            while (new := "%s (%d)%s" % (name[:cut], n, name[cut:])).lower() in used:
+                n += 1
+            used.add(new.lower())
+            out[i] = new
+    return [out[i] for i in range(len(wanted))]
+
+
 def import_zip(zip_path):
+    """Bring the projects of an export into the projects folder. The ZIP may be the only copy of someone's work, so what
+    was renamed, left out or could not be unpacked is said; only empty folders, a Mac's own notes and older copies of a
+    file stored twice are not mentioned. Returns what happened, as lists (import_report puts them in words):
+    added    the projects now here, each file read back and compared with the ZIP
+    skipped  projects left in the ZIP because one of that name is already here
+    renamed  {"from", "to"}: projects and files saved under another name; the pages still link to the old one
+    failed   {"name", "why"}: projects that could not be unpacked; the others still come in
+    left     files that are in no project"""
     zp = Path(zip_path)
     if not zp.is_file():
         raise StudioError("ZIP not found: " + zip_path)
     dest_root = projects_dir()
-    added, skipped = [], []
-    with zipfile.ZipFile(zp) as z:
-        names = [n for n in z.namelist() if not n.endswith("/")]
-        # Layout A (several projects): "<Project name>/project/<files>"; layout B (one project): "project/<files>"
-        groups = {}
-        for n in names:
-            parts = n.split("/")
-            if "project" in parts:
-                i = parts.index("project")
-                proj = parts[i - 1] if i > 0 else zp.stem
-                inner = "/".join(parts[i + 1:])
-            else:
-                continue
-            if inner:
-                groups.setdefault(proj, []).append((n, inner))
+    r = {"added": [], "skipped": [], "renamed": [], "failed": []}
+    try:
+        z = zipfile.ZipFile(zp)
+    except Exception:  # noqa: BLE001 - whatever is wrong with it, it cannot be read
+        raise StudioError("This ZIP cannot be opened. Its download may have been cut off, or another program may be using it: " + zp.name)
+    with z:
+        found, r["left"] = _zip_projects(z)
+        if not found:
+            inner = any(n.lower().endswith(".zip") for n in z.namelist())
+            raise StudioError("No Claude Design project was found in this ZIP: there is no page (.html) in it."
+                              + (" It holds other ZIPs: unpack it and import those one by one." if inner else ""))
+
         def clean(part):   # a name Windows can hold: ':' would make an alternate data stream, '?*<>|"' fail
             part = re.sub(r'[<>:"\\|?*\x00-\x1f]', "_", part).rstrip(" .")
             if part.split(".")[0].upper() in WINDOWS_RESERVED:
                 part = "_" + part
             return part
-        for proj, files in groups.items():
-            safe = clean(proj).strip() or "Imported project"
-            target = dest_root / safe
+        titles = [([zp.stem] + [x for x in folder if x != "project"])[-1] for folder in found]
+        names = _own_names([clean(t.lstrip(" .")) or "Imported project" for t in titles])   # a dot would hide it from the home page
+        for title, name, files in zip(titles, names, found.values()):
+            target = dest_root / name
             if target.exists():
-                skipped.append(safe)
+                r["skipped"].append(name)
                 continue
-            # Unpacked beside it first and moved in at the end, so a failure leaves no half-imported project.
-            work = dest_root / (".importing-" + uuid.uuid4().hex[:8])
+            # Unpacked beside it first and moved in at the end, so a failure leaves no half-imported project. That folder's
+            # name is at least as long as the project's, so a path that is too long for Windows shows here already.
+            work = dest_root / (".importing-" + uuid.uuid4().hex[:8]).ljust(len(name), "_")
             try:
-                for n, inner in files:
-                    parts = [clean(x) for x in inner.split("/") if x not in ("", ".", "..")]
-                    if not parts or not all(parts):
-                        continue
-                    out = (work / Path(*parts)).resolve()
-                    if work.resolve() not in out.parents:
-                        continue
+                plan = [(entry, "/".join(p), "/".join(clean(x) or "_" for x in p if x not in ("", ".", "..")) or "_") for entry, p in files]
+                plan.sort(key=lambda x: x[1] != x[2])   # a file whose own name fits chooses first
+                folders = {x[2][:m.start()].lower() for x in plan for m in re.finditer("/", x[2])}
+                saved = _own_names([x[2] for x in plan], folders, r"(?<=[^/])(\.dc)?\.\w+$|$")
+                for (entry, inner, _), rel in zip(plan, saved):
+                    out = work / rel
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    with z.open(n) as src, open(out, "wb") as dst:
+                    with z.open(entry) as src, open(out, "xb") as dst:   # x: never over a file that is there
                         shutil.copyfileobj(src, dst)
-                if not work.exists():
-                    continue
-                os.replace(work, target)
+                    crc = 0
+                    with open(out, "rb") as f:
+                        while chunk := f.read(1 << 20):
+                            crc = zlib.crc32(chunk, crc)
+                    if crc != z.getinfo(entry).CRC:
+                        raise OSError("%s is not the same on the disk as in the ZIP" % inner)
+                replace_file(work, target)
+            except Exception as e:  # noqa: BLE001 - whatever is wrong with one project, the others still come in
+                if isinstance(e, PermissionError):
+                    why = "Windows refused access: another program may be using its files, or the projects folder is read-only"
+                elif isinstance(e, FileNotFoundError):
+                    what = Path(e.filename or "").name
+                    why = "the path of %s may be too long for Windows; a shorter name or projects folder helps" % (name if what.startswith(".importing-") else what)
+                else:
+                    why = str(e) or type(e).__name__
+                r["failed"].append({"name": name, "why": why})
+                continue
             finally:
                 if work.exists():
                     shutil.rmtree(work, ignore_errors=True)
-            added.append(safe)
-    return {"added": added, "skipped": skipped}
+            r["added"].append(name)
+            r["renamed"] += [{"from": title, "to": name}] if name != title else []
+            r["renamed"] += [{"from": name + "/" + inner, "to": name + "/" + rel} for (_, inner, _), rel in zip(plan, saved) if rel != inner]
+    return r
+
+
+def import_report(r):
+    """What an import did, in words, for the home page and the command line."""
+    lines = (("Imported", r["added"] or ["nothing"]),
+             ("NOT imported", ["%s (%s)" % (x["name"], x["why"]) for x in r["failed"]]),
+             ("Not imported, because a project of that name is already here (it may be a different one)", r["skipped"]),
+             ("Not imported, because they are in no project", r["left"]),
+             ("Saved under another name (links in the pages still say the old one)", ["%s as %s" % (x["from"], x["to"]) for x in r["renamed"]]))
+    return "\n".join("%s: %s." % (what, ", ".join(names)) for what, names in lines if names)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -2261,7 +2360,8 @@ class Handler(BaseHTTPRequestHandler):
             save_json(f, r)
             return self.send_json(r)
         if api == "import":
-            return self.send_json(import_zip(b.get("zipPath", "")))
+            r = import_zip(b.get("zipPath", ""))
+            return self.send_json(dict(r, message=import_report(r)))
         if api in ("phone/on", "phone/off", "phone/pair", "phone/forget"):
             return self.send_json(phone_action(api, b))
         if api == "settings":
@@ -2442,10 +2542,15 @@ def main():
         SETTINGS["_engine_saved"] = SETTINGS.get("engine") or "auto"
         SETTINGS["engine"] = a.engine
     if a.import_zip:
-        r = import_zip(a.import_zip)
-        print("Imported:", ", ".join(r["added"]) or "nothing new")
-        if r["skipped"]:
-            print("Already there, skipped:", ", ".join(r["skipped"]))
+        if sys.stdout:
+            sys.stdout.reconfigure(errors="backslashreplace")   # a name the console cannot show must not stop the report
+        try:
+            r = import_zip(a.import_zip)
+        except StudioError as e:
+            raise SystemExit("Nothing was imported. %s" % e)
+        print(import_report(r))
+        if r["failed"]:
+            raise SystemExit(1)
         return
     serve(a.port or int(SETTINGS.get("port") or 8765), a.open)
 

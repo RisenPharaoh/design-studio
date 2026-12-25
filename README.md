@@ -31,6 +31,26 @@ It listens only on this PC, at `http://127.0.0.1:8765/`. Projects live in `proje
 py -3.12 studio.py --import "C:\path\to\Claude Design projects.zip"
 ```
 
+It reads a single project's download (its files right at the top of the ZIP), the hand-off bundle and other ZIPs with a `project/` folder per project, and folders you zipped yourself.
+
+The ZIP may be your only copy, so an import tells you what it did with it:
+
+- It reads every file back before it calls a project imported.
+- Two projects or files in one ZIP that Windows would give one name are both kept, the second as `name (2)`.
+- A project whose name is already in your projects folder is not imported. Rename the one you have, or the ZIP, and import again.
+- It lists the names it had to change, the files that are in no project and the projects it could not unpack.
+- It skips empty folders, the notes a Mac adds (`__MACOSX`, `.DS_Store`) and older copies of a file stored twice, without listing them.
+
+Links inside the pages are not rewritten, so a page that links to a renamed file needs that link changed. Keep the ZIP until you have looked through your projects.
+
+No export at hand? Make two small ones with made-up content, and try them in a folder of their own:
+
+```
+py -3.12 examples\make_sample_zip.py trial
+py -3.12 studio.py --projects trial\projects --import "trial\Sample designs.zip"
+py -3.12 studio.py --projects trial\projects --open
+```
+
 `Start Design Studio.bat` starts it with a console window; `launch.pyw` (run with `pythonw`) starts it hidden and opens it in its own app window, which is what a desktop shortcut should run. **Quit** in the top bar stops it.
 
 ## What it does
@@ -78,9 +98,15 @@ Each project follows its own design system's `CLAUDE.md`, `SKILL.md` and `README
 py -3.12 -B tests\test_public.py
 ```
 
+`tests/test_archives.py` checks import, edit, undo and export on the files alone, byte for byte. It needs no server or browser, takes seconds and runs on any system with Python 3.10 or newer:
+
+```
+py -3.12 -B tests\test_archives.py
+```
+
 ## Contributing
 
-Issues and pull requests are welcome. Keep the core on Python's standard library, keep the editor dependency-free, and add a test to `tests/test_public.py` for what you change.
+Issues and pull requests are welcome. Keep the core on Python's standard library, keep the editor dependency-free, and add a test for what you change: to `tests/test_archives.py` for ZIPs, to `tests/test_public.py` for the rest.
 
 ## License
 

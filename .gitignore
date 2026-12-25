@@ -6,6 +6,8 @@ studio-secrets.json
 studio-phone.json
 # Skills added from GitHub in the studio
 skills/
+# Trying the import (see README.md)
+trial/
 # Runtime files
 .runtime.json
 studio.log
