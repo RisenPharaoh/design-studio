@@ -6,13 +6,16 @@ It makes small exports (examples/make_sample_zip.py) in a temporary folder, brin
 brings them in again, and compares every file byte for byte. It says nothing about how a page looks. Your projects and
 settings are never touched. Runs on any system with Python 3.10 or newer.
 """
+import contextlib
 import io
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import warnings
 import zipfile
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest import mock
 
@@ -287,6 +290,54 @@ class Archives(unittest.TestCase):
                                     "../../project/top.html": b"top"})
         outside = [p for p in self.tmp.rglob("*.html") if (self.tmp / "projects") not in p.parents]
         self.assertEqual(outside, [])
+
+    # ---- addresses that name another computer (\\computer\share): as soon as a program asks Windows about such a file, Windows calls
+    #      that computer and may sign in there with the owner's account
+
+    def asked_of_windows(self, do):
+        """What do() returns, and the places on other computers it asks Windows about. They are noted here, and nobody is called."""
+        asked, real = [], Path.resolve
+
+        def resolve(path, *a, **k):
+            if str(path).startswith(("\\\\", "//")):
+                asked.append(str(path))
+                return path
+            return real(path, *a, **k)
+        with mock.patch.object(Path, "resolve", resolve):
+            return do(), asked
+
+    def test_no_address_in_a_page_leads_to_another_computer(self):
+        import studio_ai
+        files = {"ds-base.js": "const base = '//127.0.0.1/s'; for (const p of ['styles.css']) x(p);", "index.html": """<link rel="stylesheet" href="\\\\127.0.0.1\\s\\a.css"><img src="%5C%5C127.0.0.1%5Cs%5Ca.png">
+<img src="/\\127.0.0.1/s/a.png"><style>@import "\\\\127.0.0.1\\s\\b.css"; p { background: url('\\\\127.0.0.1\\s\\b.png') }</style><div style="background:url(/etc/a.png)"></div>
+<div style="background:url(a\0b.png)"></div><script src="ds-base.js"></script>"""}
+        self.bring_in("Addresses.zip", {"project/" + k: v.encode("utf-8") for k, v in files.items()})
+        out, asked = self.asked_of_windows(lambda: studio.export_standalone("Addresses", "index.html"))
+        self.assertEqual(asked, [])
+        self.assertEqual(out, files["index.html"].replace(' src="ds-base.js">', ">\n%s\n" % files["ds-base.js"]), "each of them stays as it was")
+        root = studio.project_root("Addresses")
+        self.assertEqual(self.asked_of_windows(lambda: studio_ai._inside(root, "\\\\127.0.0.1\\s\\a.png"))[1], [], "nor does what the owner's own model asks for")
+        self.assertEqual(studio_ai._inside(root, str(root / "index.html")), root / "index.html", "which may name a file of the project in full")
+
+    def test_no_request_leads_to_another_computer(self):   # any website may ask for the studio's own files
+        self.bring_in("Any.zip", {"project/index.html": b"<p>x</p>"})
+        server = studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        studio.SETTINGS["_port"] = server.server_port
+
+        def status(path):
+            c = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
+            try:
+                c.request("GET", path)
+                return c.getresponse().status
+            finally:
+                c.close()
+        quiet = io.StringIO()
+        for path in ("/app///127.0.0.1/s/a.png", "/app/%5C%5C127.0.0.1%5Cs%5Ca.png", "/app/%255C%255C127.0.0.1%255Cs%255Ca.png", "/app/..///127.0.0.1/s/a.png", "/app/C:/Windows/win.ini", "/p/Any///127.0.0.1/s/a.png"):
+            with self.subTest(path), contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+                self.assertEqual(self.asked_of_windows(lambda: status(path)), (404, []))
+                self.assertEqual(status("/app/studio.css"), 200)
 
     def test_a_file_stored_twice_is_its_newest_copy(self):
         with warnings.catch_warnings(), zipfile.ZipFile(self.tmp / "Twice.zip", "w") as z:

@@ -30,6 +30,7 @@ import uuid
 import webbrowser
 import zipfile
 import zlib
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -805,12 +806,16 @@ def _is_local(url):
     return url and not re.match(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", url, re.I)
 
 
-def _resolve(base_dir, url, root):
+def _beside(folder, url):
+    """Where on the disk an address in a file of `folder` leads, or None for one that does not start there: "/a.png", and
+    "\\\\computer\\share\\a.png", for which Windows would call that computer before anybody asks whether it is in the project."""
     url = unquote(url.split("#")[0].split("?")[0])
-    p = (base_dir / url).resolve()
-    if p != root and root not in p.parents:
-        return None
-    return p if p.is_file() else None
+    return None if "\x00" in url or Path(url).anchor else (folder / url).resolve()
+
+
+def _resolve(base_dir, url, root):
+    p = _beside(base_dir, url)
+    return p if p and root in p.parents and p.is_file() else None
 
 
 def _inline_css(css, css_dir, root, seen):
@@ -850,9 +855,9 @@ def export_standalone(project, rel):
     def ds_base(js, js_dir):
         bm = re.search(r"""const\s+base\s*=\s*['"]([^'"]*)['"]""", js)
         lm = re.search(r"for\s*\(const\s+p\s+of\s+(\[[^\]]*\])", js)
-        if not bm or not lm:
+        ds_dir = _beside(js_dir, bm.group(1)) if bm and lm else None
+        if not ds_dir:
             return None
-        ds_dir = (js_dir / bm.group(1)).resolve()
         parts = []
         try:
             css_files = json.loads(lm.group(1).replace("'", '"'))
@@ -1861,6 +1866,27 @@ maxlength="12" placeholder="CODE" aria-label="Pairing code" required><button>Ope
 </main></body></html>"""
 
 
+# ---------------------------------------------------------------- pages while they are pictured
+# The studio's headless browser opens pages by itself: for thumbnails, PDF, PowerPoint and the pictures the AI is shown.
+# A page's scripts run there too, also in a project that came from someone else and that the owner hasn't opened yet. So
+# that browser gets each project's pages from a listener of the project's own (PageServer: 127.0.0.1, any free port),
+# which gives a page its project's files, what host-shim.js offers and the web research the project has saved, and
+# refuses the rest. A page the owner opens in the editor is not held back: the editor works inside it, so the two share
+# an address.
+PAGE_MAY = {"GET": {"research"}, "POST": {"report", "storage", "writestate", "complete"}}
+
+# What a tab shows when it is led to the studio and the browser doesn't vouch for a click: a PDF's link does that (its
+# viewer says nothing of the click), and so can another website's script. A click here opens the address.
+LINK_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Design Studio</title>
+<style>body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#fff;color:#222}
+main{max-width:560px;margin:12vh auto;padding:0 24px}h1{font-size:24px;margin:0 0 12px}p{overflow-wrap:anywhere}</style></head><body><main>
+<h1>Open this in Design Studio?</h1>
+<p>A link leads to <a href="%s">%s</a></p></main>
+<script>const a = document.links[0]; a.href += location.hash; a.append(location.hash); a.onclick = () => history.replaceState(null, "", "?")</script>
+</body></html>"""   # the browser keeps what follows a # to itself, and without the replaceState a click would only move within this page
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "DesignStudio/1.0"
 
@@ -1907,6 +1933,56 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except ValueError:
             raise StudioError("bad JSON")
+
+    # -- the PC's own listeners: for other websites only a page's pictures, styles and scripts, and little for a page
+    #    that is being pictured
+    def local_gate(self, method):
+        if getattr(self.server, "remote", False):
+            return True   # the phones' listener has its own rule, phone_gate
+        # A browser says where a request comes from (Sec-Fetch-Site, which no page can change) and which address it used
+        # (Host, so a website whose name leads to this PC shows itself). A link the owner clicked is welcome, and so is a
+        # program that isn't a browser: it sends no Sec-Fetch at all. The pictures, styles and scripts of a page may be
+        # loaded from anywhere (what a script file sets can then be read there), because a frame with the sandbox
+        # attribute counts as another website even inside its own page.
+        h, path = self.headers, unquote(urlparse(self.path).path)
+        a_file = method == "GET" and path.startswith(("/p/", "/app/"))
+        part = a_file and h.get("Sec-Fetch-Mode") == "no-cors" and h.get("Sec-Fetch-Dest") in ("image", "style", "script", "audio", "video", "track")
+        clicked = h.get("Sec-Fetch-User") == "?1" and h.get("Sec-Fetch-Dest") == "document"
+        host = re.sub(r":\d+$", "", h.get("Host") or "127.0.0.1").lower()
+        known = host in ("127.0.0.1", "localhost", "[::1]")
+        if not known or (h.get("Sec-Fetch-Site") in ("same-site", "cross-site") and not (part or clicked)):
+            if known and method == "GET" and h.get("Sec-Fetch-Dest") == "document":   # a tab of its own: ask for the click
+                shown = "http://127.0.0.1:%d%s" % (SETTINGS["_port"], unquote(self.path))
+                self.send_bytes((LINK_PAGE % (html.escape(self.path), html.escape(shown))).encode("utf-8"), "text/html; charset=utf-8", 403)
+                return False
+            raise StudioError("Design Studio answers only its own pages. Open it at http://127.0.0.1:%d/." % SETTINGS["_port"], 403)
+        if getattr(self.server, "project", None):   # a page that is being pictured
+            if path.startswith("/p/"):
+                self.own_project(path[3:].partition("/")[0])
+            if not a_file and not (path.startswith("/api/") and path[5:] in PAGE_MAY[method]):
+                self.not_while_pictured("A page can't do that while its picture is taken.")
+        return True
+
+    def own_project(self, project):
+        """A page that is being pictured reaches its own project only."""
+        mine = getattr(self.server, "project", None)
+        if mine and project is not None and str(project).lower() != mine.lower():   # Windows ignores letter case
+            self.not_while_pictured("A page can't reach another project while its picture is taken.")
+
+    def not_while_pictured(self, why):
+        """Refuse, and note it for measure() in studio_render.py: the AI isn't to take it for a fault of the page. A file that
+        isn't there is one, in the editor too, so it isn't noted."""
+        path, page = (unquote(urlparse(a).path) for a in (self.path, self.headers.get("Referer") or ""))
+        there = path.startswith("/api/")
+        if path.startswith("/p/"):
+            other, _, rel = path[3:].partition("/")
+            try:
+                there = safe_path(other, rel).is_file()
+            except (StudioError, OSError, ValueError):
+                pass
+        if there:
+            self.server.refused.append((time.monotonic(), page, path))
+        raise StudioError(why, 403)
 
     # -- phone access: on the phone listener, the pairing page, else a paired phone's key on every request
     def phone_gate(self, method):
@@ -1957,7 +2033,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            if self.phone_gate("GET"):
+            if self.local_gate("GET") and self.phone_gate("GET"):
                 self.route_get()
         except StudioError as e:
             self.send_json({"error": str(e)}, e.status)
@@ -1974,7 +2050,7 @@ class Handler(BaseHTTPRequestHandler):
             # so other web pages cannot post to it.
             if self.headers.get("X-Studio") != "1":
                 raise StudioError("missing X-Studio header", 403)
-            if self.phone_gate("POST"):
+            if self.local_gate("POST") and self.phone_gate("POST"):
                 self.route_post()
         except StudioError as e:
             self.drain_body()
@@ -2012,8 +2088,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self.send_file(APP_DIR / "index.html")
         if path.startswith("/app/"):
-            p = (APP_DIR / path[5:]).resolve()
-            if APP_DIR.resolve() not in p.parents or not p.is_file():
+            p = _beside(APP_DIR, path[5:])
+            if not p or APP_DIR.resolve() not in p.parents or not p.is_file():
                 raise StudioError("not found", 404)
             return self.send_file(p)
         if path.startswith("/p/"):
@@ -2035,6 +2111,7 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             raise StudioError("not found", 404)
         api = path[5:]
+        self.own_project(q.get("project"))
         import studio_ai
         import studio_engines
         if api == "projects":
@@ -2244,6 +2321,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(r)
         b = self.body_json()
         project, rel = b.get("project"), b.get("path")
+        self.own_project(project)
         if api == "report":   # a headless page sending back what it reports (studio_render.dump_dom, when its dump comes back empty)
             import studio_render
             token = (parse_qs(u.query).get("token") or [""])[0]
@@ -2461,6 +2539,7 @@ class StudioServer(ThreadingHTTPServer):
     program bind a port already in use: a second studio would share 8765 and answer half the requests."""
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
+    request_queue_size = 128   # a browser opens six connections at once: with Python's 5, a busy PC turned some away, and a page lacked a file
 
     def server_bind(self):
         import socket
@@ -2481,6 +2560,27 @@ class _CountedReader:
         return b
 
 
+class PageServer(StudioServer):
+    """Where the studio's own browser gets one project's pages from when it pictures them (see PAGE_MAY)."""
+
+    def __init__(self, project):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.project = project
+        self.refused = deque(maxlen=200)   # (when, the page or style sheet that asked, the address it asked for)
+        threading.Thread(target=self.serve_forever, args=(60,), daemon=True).start()
+
+
+_page_servers = {}   # project -> its PageServer, made when the first of its pages is pictured
+_page_servers_lock = threading.Lock()
+
+
+def page_server(project):
+    with _page_servers_lock:
+        if project not in _page_servers:
+            _page_servers[project] = PageServer(project)
+        return _page_servers[project]
+
+
 class PhoneServer(StudioServer):
     """The listener a paired phone reaches (see phone access): every request is checked for its key."""
     remote = True
@@ -2498,8 +2598,9 @@ def serve(port, open_browser):
     else:
         raise SystemExit("No free port near %d" % port)
     SETTINGS["_port"] = HTTPD.server_address[1]
+    import studio_render
+    studio_render.PAGES_AT[SETTINGS["_port"]] = page_server
     if SETTINGS.get("_sandbox"):
-        import studio_render
         studio_render.use_profiles(SETTINGS["_port"])   # never share a render profile with the real studio
     else:
         RUNTIME_FILE.write_text(json.dumps({"port": SETTINGS["_port"], "pid": os.getpid()}), encoding="utf-8")

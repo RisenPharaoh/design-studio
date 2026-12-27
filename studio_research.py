@@ -7,7 +7,7 @@ the bare object if the first answer could not be read. The result goes to <dir>/
 can show it again later without searching again. GET /api/research?project=&id=&dir= gives the job's state and, once
 done, the saved result; POST /api/research/stop {id} stops it.
 
-Written for Design Studio (the Lead Engine in the Banquet Setup project is the first page to use it).
+Written for Design Studio.
 """
 import json
 import re

@@ -2,7 +2,8 @@
 
 Used for thumbnails (640 x 432, like Claude Design's) and for the pictures Claude is
 shown before and after an AI edit. The page is loaded from the running studio, so it
-renders exactly as in the canvas (fonts, the page runtime, React from unpkg).
+renders as in the canvas (fonts, the page runtime, React from unpkg), without what a page
+gets only there (PAGE_MAY in studio.py).
 """
 import html
 import json
@@ -10,12 +11,14 @@ import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 
 THUMB_W, THUMB_H = 640, 432
 BROWSERS = [
@@ -56,11 +59,28 @@ def find_browser(settings):
     return None
 
 
+PAGES_AT = {}   # a studio's port -> what gives a project the listener its pages are pictured from (page_server in studio.py)
+
+
 def page_url(port, project, rel, highlight=None, extra=""):
-    url = "http://127.0.0.1:%d/p/%s/%s?studio=1" % (port, quote(project), "/".join(quote(p) for p in rel.split("/")))
+    """Where the headless browser finds a page: every picture, PDF and measurement gets its address here."""
+    at = PAGES_AT[port](project).server_address[1] if port in PAGES_AT else port
+    url = "http://127.0.0.1:%d/p/%s/%s?studio=1" % (at, quote(project), "/".join(quote(p) for p in rel.split("/")))
     if highlight:
         url += "&hl=" + quote(highlight)
     return url + extra
+
+
+def kept_apart(url):
+    """Start options for the headless browser. Edge signs a new profile in with the PC's Microsoft account by itself; sync
+    would then copy the owner's history and saved passwords into the profile and add the pictured pages to that history.
+    So no sync, and signed out. And the editor's own address, whatever name a page uses for it, leads to the listener the
+    page itself comes from (see PAGE_MAY in studio.py): a picture named with the studio's full address shows, and nothing
+    more can be had there. Edge shows a notice about that option, which takes 47 px from every page, so no notices either."""
+    at = urlparse(url).port
+    rules = ",".join("MAP *:%d 127.0.0.1:%d" % (port, at) for port in PAGES_AT if at)
+    return ["--disable-sync", "--allow-browser-signin=false", "--disable-features=msImplicitSignin", "--disable-infobars"] + (
+        ["--host-resolver-rules=" + rules] if rules else [])
 
 
 _reports = {}   # token -> what a page sent back (host-shim.js ?report=), or None while a dump waits for it
@@ -92,7 +112,7 @@ def dump_dom(settings, url, timeout=60):
     profile = _slots.get()
     try:
         proc = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                               "--disable-extensions", "--user-data-dir=" + str(profile), "--window-size=1600,1200",
+                               "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--window-size=1600,1200",
                                "--virtual-time-budget=9000", "--dump-dom", url],
                               capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     finally:
@@ -125,15 +145,22 @@ def dump_dom(settings, url, timeout=60):
 
 
 def measure(settings, port, project, rel):
-    """Pages (size, overflow) and every headline hook measured in the render, or None."""
+    """Pages (size, overflow) and every headline hook measured in the render, or None. "refused" lists what the page asked
+    the studio for and gets only in the editor."""
+    since = time.monotonic()
     dom = dump_dom(settings, page_url(port, project, rel, extra="&measure=1"))
     m = re.search(r'<meta name="studio-measure" content="([^"]*)"', dom)
     if not m:
         return None
     try:
-        return json.loads(html.unescape(m.group(1)))
+        info = json.loads(html.unescape(m.group(1)))
     except ValueError:
         return None
+    if port in PAGES_AT:
+        mine = ("/p/%s/%s" % (project, rel)).lower()   # not what another page asked, pictured at the same moment
+        info["refused"] = sorted({asked for when, page, asked in list(PAGES_AT[port](project).refused)
+                                  if when >= since and (page.lower() == mine or not page.lower().endswith((".html", ".htm")))})
+    return info
 
 
 PAPERS = {(612, 792): "Letter, 8.5 × 11 in", (816, 1056): "Letter, 8.5 × 11 in", (360, 504): "5 × 7 in",
@@ -187,10 +214,22 @@ def describe_measure(info):
         bits.append("Problems: " + ", ".join(problems) + "." if problems else "All within tolerance.")
         lines.append(" ".join(bits))
     lines.extend(str(c) for c in (info.get("checks") or []))   # what the page's kind must get right (host-shim.js)
-    errors = info.get("errors") or []
+    # What the page gets only in the editor (PAGE_MAY in studio.py), and the errors that only repeat it
+    refused = info.get("refused") or []
+    others = [a[3:].partition("/") for a in refused if a.startswith("/p/")]
+    asked = [a for a in refused if not a.startswith("/p/")]
+    if others:
+        lines.append("Problem: the page uses files of another project: %s. They show in the editor, but not in pictures and exports."
+                     " Put them in this project and name them relative to the page."
+                     % ", ".join("%s (in %s)" % (rel, name) for name, _, rel in others[:8]))
+    if asked:
+        lines.append("The page asks the studio for %s, which a page gets only in the editor. So it may look different in pictures and"
+                     " exports, and an error it reports may come from that. That is no fault of the page." % ", ".join(asked[:8]))
+    ends = tuple("could not load " + a for a in [rel for _, _, rel in others] + asked)
+    errors = [e for e in map(str, info.get("errors") or []) if "while its picture is taken" not in e and not unquote(e).endswith(ends)]
     if errors:
         lines.append("Problem: the page reported %d error(s) while it loaded: %s. Fix the ones your work caused."
-                     % (len(errors), "; ".join(str(e) for e in errors[:8])))
+                     % (len(errors), "; ".join(errors[:8])))
     return "\n".join(lines)
 
 
@@ -218,17 +257,22 @@ def print_pdf(settings, port, project, rel, out, timeout=90):
     browser = find_browser(settings)
     if not browser:
         raise RuntimeError("No Edge or Chrome found.")
-    out = Path(out)
+    out, url = Path(out), page_url(port, project, rel, extra="&print=1")
     profile = _slots.get()
     try:
         subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                        "--disable-extensions", "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
-                        "--no-pdf-header-footer", "--print-to-pdf=" + str(out), page_url(port, project, rel, extra="&print=1")],
+                        "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
+                        "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url],
                        capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     finally:
         _slots.put(profile)
     if not out.exists() or out.stat().st_size < 200:
         raise RuntimeError("The browser made no PDF.")
+    # The page came from a listener that is gone after the next start: its links to the project's files lead to the studio
+    # instead. A PDF lists where each of its parts begins, so blanks keep every part in its place.
+    old, new = (b"/URI (http://127.0.0.1:%d/" % urlparse(url).port, b"/URI (http://127.0.0.1:%d/" % port)
+    if len(new) <= len(old):
+        out.write_bytes(out.read_bytes().replace(old, new.replace(b" ", b" " * (1 + len(old) - len(new)))))
     return out
 
 
@@ -269,6 +313,32 @@ def preview_size(text):
         except (ValueError, TypeError):
             pass
     return None
+
+
+LOWEST = 120   # px: the window's own frame takes 92, and Edge hangs when that leaves nothing for the page. So a low picture is cut from a higher one
+
+
+def _keep_rows(png, rows):
+    """Cut a PNG after its first rows. Each row is stored by itself or as what differs from the row above, so the rows that
+    stay need no change."""
+    data = png.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) < 33:   # not a picture that can be cut: leave it as it came
+        return
+    w, h, bits, colour, _, _, interlaced = struct.unpack(">IIBBBBB", data[16:29])
+    if rows >= h or interlaced or colour not in (0, 2, 4, 6):
+        return
+    packed, chunks, at = b"", [], 8
+    while at < len(data):
+        n, kind = struct.unpack(">I4s", data[at:at + 8])
+        if kind == b"IDAT":
+            packed += data[at + 8:at + 8 + n]
+        elif kind != b"IEND":
+            chunks.append((kind, data[at + 8:at + 8 + n]))
+        at += 12 + n
+    chunks[0] = (b"IHDR", struct.pack(">II", w, rows) + chunks[0][1][8:])
+    row = 1 + (w * bits * {0: 1, 2: 3, 4: 2, 6: 4}[colour] + 7) // 8
+    chunks += [(b"IDAT", zlib.compress(zlib.decompress(packed)[:rows * row])), (b"IEND", b"")]
+    png.write_bytes(data[:8] + b"".join(struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d)) for k, d in chunks))
 
 
 def _wait_for_picture(tmp, deadline):
@@ -325,8 +395,8 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
                 once = Path(tempfile.mkdtemp(prefix="design-studio-render-once-"))
                 prof, timing = once, "--timeout=%d" % max(3000, min(int(budget_ms), 8000))
             args = [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                    "--no-default-browser-check", "--disable-extensions", "--mute-audio", "--user-data-dir=" + str(prof),
-                    "--window-size=%d,%d" % (max(50, int(width)), max(50, int(height))), timing]
+                    "--no-default-browser-check", "--disable-extensions", *kept_apart(url), "--mute-audio", "--user-data-dir=" + str(prof),
+                    "--window-size=%d,%d" % (max(50, int(width)), max(LOWEST, int(height))), timing]
             if abs(scale - 1.0) > 0.001:
                 args.append("--force-device-scale-factor=%.4f" % scale)
             started = time.monotonic()
@@ -347,6 +417,8 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
             shutil.rmtree(once, ignore_errors=True)
     if not tmp.exists():
         raise RuntimeError("The browser made no picture: " + said)
+    if int(height) < LOWEST:
+        _keep_rows(tmp, max(1, round(int(height) * scale)))
     os.replace(tmp, out)
     return out
 

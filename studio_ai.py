@@ -71,9 +71,20 @@ def find_claude(settings):
         bundled = sorted(Path(local).glob("Claude-Data/*/claude-code/*/*/claude.exe"), key=_version_key)
         cand.extend(reversed(bundled))
     for c in cand:
-        if c and c.is_file():
+        c = _behind_cmd(c) if c and c.is_file() else None
+        if c:
             return c
     return None
+
+
+def _behind_cmd(p):
+    """The program behind npm's start file (claude.cmd), or None. Windows hands the arguments of a .cmd to its command shell,
+    which cuts them at a line break and runs what follows an &, so the .cmd itself is never started."""
+    if p.suffix.lower() not in (".cmd", ".bat"):
+        return p
+    named = re.findall(r'"([^"]*claude\.exe)"', p.read_text(encoding="utf-8", errors="replace"), re.I)
+    exe = Path(re.sub(r"%(?:~dp0|dp0%)\\?", lambda _: str(p.parent) + "\\", named[-1])) if named else p
+    return exe if exe != p and exe.is_file() else None
 
 
 def _claude_signed_in(exe):
@@ -107,11 +118,17 @@ def engine_status(settings, fresh=False):
     else:
         exe = find_claude(settings)
         signed = _claude_signed_in(exe) if exe else False
+        version = _claude_version(exe, exe.stat().st_mtime) if exe else None
+        about = " (version %d.%d.%d)" % version if version else ""
+        if version and version < NEEDED:
+            about = ", but version %d.%d.%d is too old: update it to %d.%d.%d or newer" % (version + NEEDED)
+        missing = "Claude Code was not found on this PC"
+        if not exe and shutil.which("claude"):   # npm's start file, with no claude.exe behind it
+            missing = "found only an old Claude Code from npm: update it with npm install -g @anthropic-ai/claude-code@latest"
         api_ok, api_note = _api_ready()
         st = {
             "claude-code": {"available": bool(exe and signed), "path": str(exe) if exe else "",
-                            "note": ("ready" if signed else "found, not signed in: sign in once")
-                            if exe else "Claude Code was not found on this PC",
+                            "note": ("ready" if signed else "found, not signed in: sign in once") + about if exe else missing,
                             "signIn": ('"%s" auth login' % exe) if exe and not signed else ""},
             "api": {"available": api_ok, "note": api_note},
             "queue": {"available": True, "note": "messages wait for Claude in the desktop app"},
@@ -243,7 +260,15 @@ def _rules_paths(root, settings):
         for f in settings.get("rules_files") or []:
             if Path(f).is_file():
                 paths.append(Path(f))
-    return paths
+    return paths + _agents_md(root)
+
+
+def _agents_md(root):
+    """[AGENTS.md] where a project has no CLAUDE.md. Claude Code then reads it by itself, but not the way the studio starts it
+    (see _claude_turn), so it is named like the project's other rules."""
+    root = Path(root)
+    alone = not any((root / name).is_file() for name in ("CLAUDE.md", ".claude/CLAUDE.md"))
+    return [root / "AGENTS.md"] if alone and (root / "AGENTS.md").is_file() else []
 
 
 def instructions_file(root):
@@ -619,7 +644,8 @@ def _finish(root, req, job, ok, result):
     req["result"] = result
     req["updated"] = time.time()
     req["steps"] = steps_of(log)   # the reply's step line, and its details when opened
-    req["log"] = log[-60:]
+    notes = [x for x in log[:-60] if x in (job.get("notes") or ())]   # what the owner should know stays, however long the log
+    req["log"] = notes + log[len(notes) - 60:]
     _save_request(root, req)
 
 
@@ -945,31 +971,84 @@ def _no_shell(root, req):
     return bool(req.get("skill")) or any((Path(root) / "skills").glob("*/SKILL.md"))
 
 
+def _off_limits(root):
+    """What a project's own Claude Code settings keep Claude away from: their `deny` rules, and their `ask` rules, because
+    nobody is there to be asked. The settings themselves aren't used (see _claude_turn), but these can only take away."""
+    out = []
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            rules = json.loads((Path(root) / ".claude" / name).read_text(encoding="utf-8-sig"))["permissions"]
+            out += [r for kind in ("deny", "ask") if isinstance(rules.get(kind), list) for r in rules[kind] if isinstance(r, str)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue   # no such file, or not one Claude Code could read either
+    # Tool or Tool(what), as Claude Code wants a rule: it skips anything else, and here that could pass for a start option
+    return [r for r in dict.fromkeys(out) if re.fullmatch(r"[A-Za-z*][\w*.:-]*(\(.+\))?", r, re.S)]
+
+
+def _claude_version(exe, changed):
+    """(2, 1, 353) for this Claude Code, or None. `changed` is when the program last changed, so an update is asked anew."""
+    key = (str(exe), changed)
+    if key not in _versions:
+        try:
+            said = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        except (OSError, subprocess.SubprocessError):
+            said = ""
+        m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", said)
+        _versions[key] = tuple(int(n) for n in m.groups()) if m else None
+    return _versions[key]
+
+
+_versions = {}
+NEEDED = (2, 1, 314)   # older ones still take some of a project's settings, and don't know the limit in _write_here
+
+
+LOAD_RULES = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}   # load the written rules of a folder named with --add-dir
+
+
+def _write_here(root, rules):
+    """--settings for Claude Code: its file tools change files only in the project (from 2.1.314 on) and beside the owner's own
+    rule files (rules_files in the settings). Commands and helper programs the owner's own settings allow aren't held back."""
+    beside = sorted({str(p.parent) for p in rules if root not in p.parents and p.parent != root})
+    return json.dumps({"permissions": dict({"blockWritesOutsideWorkingDirectories": True}, **({"additionalDirectories": beside} if beside else {}))})
+
+
 def _claude_turn(exe, settings, root, rules, prompt, job, resume=None, tools=(), files=True, brief=True, limit=None, deny=()):
     """One headless Claude Code turn in the project folder. Returns (ok, reply, session_id, acted):
     acted says whether Claude got as far as doing anything (a reply or a tool call).
-    files=False: no file tools at all (only `tools`), as for a page's web research; brief=False: no designer's brief."""
+    files=False: no file tools at all (only `tools`), as for a page's web research; brief=False: no designer's brief.
+    It runs on the settings in the owner's user folder only. What is set up in the project can start programs, and a project
+    may come from someone else, so of that only what it puts off limits is kept (_off_limits). Its written rules still load,
+    as in any Claude Code: that is what --add-dir with the project's own folder and LOAD_RULES are for (CLAUDE.md with the
+    files it names, .claude/CLAUDE.md and .claude/rules). Where its file tools may write: _write_here."""
     cmd = [str(exe), "-p", prompt, "--permission-mode", "acceptEdits" if files else "default", "--permission-prompts", "none",
+           "--setting-sources", "user", "--settings", _write_here(root, rules if files else ()), "--add-dir", str(root),
            "--output-format", "stream-json", "--verbose"]
     if brief and BRIEF.is_file():
         cmd += ["--append-system-prompt-file", str(BRIEF)]
+    elif not files and _agents_md(root):   # a turn that can't open the file
+        cmd += ["--append-system-prompt-file", str(_agents_md(root)[0])]
     if settings.get("model"):
         cmd += ["--model", settings["model"]]
     if resume:
         cmd += ["--resume", resume]
-    for d in sorted({str(p.parent) for p in rules if root not in p.parents and p.parent != root}) if files else ():
-        cmd += ["--add-dir", d]
     cmd += ["--allowedTools", *(("Read", "Edit", "Write", "Glob", "Grep") if files else ()), *tools]
     if not files:   # and refuse the rest outright, whatever the owner's own Claude Code settings allow
-        cmd += ["--disallowedTools", "Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Glob", "Grep", "Bash", "PowerShell", "Task", "Agent"]
-    elif deny:   # tools refused for this turn whatever the owner's settings allow (a skill's turn: no shell)
-        cmd += ["--disallowedTools", *deny]
+        deny = ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Glob", "Grep", "Bash", "PowerShell", "Task", "Agent")
+    refused = [*deny, *_off_limits(root)]   # deny: tools refused for this turn whatever the owner's settings allow (a skill's turn: no shell)
+    if refused:
+        cmd += ["--disallowedTools", *refused]
     reply, sid, err, acted = "", resume, None, False
     if job.get("stopping"):
         return False, STOPPED, resume, False
-    proc = subprocess.Popen(cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", env=dict(os.environ, **LOAD_RULES),
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as e:
+        if getattr(e, "winerror", None) != 206:   # Windows takes no longer command line
+            raise
+        return False, "The project's `deny` and `ask` rules (in `.claude`), or a page's question, are too long to hand to Claude Code.", resume, False
     with _jobs_lock:
         job["_proc"] = proc
     timed_out = threading.Event()
@@ -1035,8 +1114,16 @@ def _claude_turn(exe, settings, root, rules, prompt, job, resume=None, tools=(),
 
 
 def _run_claude_code(settings, root, req, job, rules, hooks):
+    exe, notes = find_claude(settings), []
+    if any((Path(root) / name).exists() for name in (".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".claude/skills",
+                                                     ".claude/agents", ".claude/commands")):
+        notes.append("This project has Claude Code settings of its own (.claude or .mcp.json). They aren't used here, except for their deny and ask rules.")
+    version = _claude_version(exe, exe.stat().st_mtime) if exe else None
+    if version and version < NEEDED:
+        notes.append("Your Claude Code is %d.%d.%d. Before 2.1.314 it still takes some of a project's settings, and its file tools can change files"
+                     " outside the project. Settings, AI engine, shows which program the studio uses: update that one." % version)
     _run_agent(settings, root, req, job, rules, hooks,
-               {"name": "Claude Code", "who": "Claude", "exe": find_claude(settings), "turn": _claude_turn, "session": "session"})
+               {"name": "Claude Code", "who": "Claude", "exe": exe, "turn": _claude_turn, "session": "session", "notes": notes})
 
 
 def _codex_turn(exe, settings, root, rules, prompt, job, **kw):
@@ -1048,6 +1135,12 @@ def _codex_turn(exe, settings, root, rules, prompt, job, **kw):
 def _run_codex(settings, root, req, job, rules, hooks):
     """Codex works as Claude Code does: the page pictured first, one conversation per chat (kept apart from Claude
     Code's), the result pictured, measured and checked. A research report gets no web here: Codex runs sandboxed."""
+    own = Path(root) / ".codex"   # Codex follows it when a folder around the project is trusted, and it can start programs
+    if own.is_dir() and any(own.iterdir()):   # Codex itself has left empty ones behind
+        _finish(root, req, job, False, "Codex wasn't started: this project has its own Codex settings (a `.codex` folder), and those can start programs"
+                " on this PC. To use Codex here, move that folder out of `%s` and send the message again. Codex then uses only your own settings."
+                " Or choose another engine in Settings on the PC." % root)
+        return
     _run_agent(settings, root, req, job, rules, hooks,
                {"name": "Codex", "who": "Codex", "exe": studio_engines.find_codex(settings), "turn": _codex_turn,
                 "session": "codex_session", "model_of": studio_engines.codex_model_used})
@@ -1088,6 +1181,9 @@ def _run_agent(settings, root, req, job, rules, hooks, agent):
                   + " When you have finished, reply to the owner in plain words.")
         chat = get_chat(root, req["chat"]) or {}
         session = chat.get(agent["session"]) or None
+        job["notes"] = agent.get("notes") or []
+        for note in job["notes"]:
+            _log(job, note)
         _log(job, ("Continuing the chat with %s…" if session else "Starting %s…") % agent["name"])
         deny = ("Bash", "PowerShell", "Task", "Agent") if _no_shell(root, req) else ()
         ok, reply, sid, acted = turn(exe, settings, root, rules, prompt, job, resume=session, tools=extra, deny=deny)
@@ -1255,6 +1351,9 @@ def _read_rules(rules, limit=60000):
 
 
 def _inside(root, rel):
+    drive = Path(rel).drive.lower()
+    if drive.startswith("\\\\") and drive != root.drive.lower():
+        return None   # \\computer\share: Windows would call that computer to look
     p = (root / rel).resolve()
     if root.resolve() not in p.parents or ".studio" in [x.lower() for x in p.relative_to(root.resolve()).parts]:
         return None   # outside the project, or in the studio's own records

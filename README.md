@@ -9,10 +9,10 @@ Standalone Claude Design (claude.ai/design) closed on December 14, 2026. Claude 
 ## What you need
 
 - Windows 10 or 11.
-- Python 3.10 or newer (3.12 recommended). Standard library only: nothing to `pip install` for the core.
+- Python 3.10 or newer (3.12 recommended). The commands below and `Start Design Studio.bat` say `-3.12`: put the version you have there. Standard library only: nothing to `pip install` for the core.
 - Microsoft Edge (or Chrome), used headless for thumbnails, page pictures, PDF and PowerPoint export.
 - For the AI chat, one of these engines (choose it in **Settings › AI engine**):
-  - **Claude Code**, installed and signed in (`claude auth login`).
+  - **Claude Code** 2.1.314 or newer, signed in (`claude auth login`). The studio also finds the copy inside the Claude desktop app. **Settings › AI engine** shows which one it uses and its version. To update it: `claude update`, or `winget upgrade Anthropic.ClaudeCode`, `npm install -g @anthropic-ai/claude-code@latest` or an update of the desktop app, depending on how it was installed.
   - **Codex**: the Codex app from the Microsoft Store, or the Codex CLI (`npm install -g @openai/codex`), signed in.
   - **Your own model** on this PC: an OpenAI-compatible server (llama.cpp's `llama-server`, LM Studio, vLLM), Ollama, or a command.
   - Or the Claude API (`pip install anthropic`), or the request queue (Claude in the desktop app answers).
@@ -25,11 +25,13 @@ cd design-studio
 py -3.12 studio.py --open
 ```
 
-It listens only on this PC, at `http://127.0.0.1:8765/`. Projects live in `projects/` (not in git). To bring in a Claude Design export, use **Import a Claude Design export…** at the foot of the home page, or:
+It listens only on this PC, at `http://127.0.0.1:8765/` (and, for taking pictures of pages, on one more port for each project), unless you turn on phone access. Projects live in `projects/` (not in git). To bring in a Claude Design export, use **Import a Claude Design export…** at the foot of the home page, or:
 
 ```
 py -3.12 studio.py --import "C:\path\to\Claude Design projects.zip"
 ```
+
+Is the ZIP from someone else? Read [What to trust](#what-to-trust) before you open its pages.
 
 It reads a single project's download (its files right at the top of the ZIP), the hand-off bundle and other ZIPs with a `project/` folder per project, and folders you zipped yourself.
 
@@ -69,13 +71,24 @@ Choose the engine in the home page's **Settings** tab. The choice is saved and l
 
 | Engine | How it works |
 |---|---|
-| Claude Code | Runs `claude -p` headless in the project folder, briefed as the project's design assistant (`prompts/assistant.md`). It reads and changes files itself; the studio shows it the page before and after its edit, measures the page, and lets it fix what it broke. One conversation per chat. |
+| Claude Code | Runs `claude -p` headless in the project folder, briefed as the project's design assistant (`prompts/assistant.md`). It uses the settings in your own user folder, not a project's (see [What to trust](#what-to-trust)). It reads and changes files itself; the studio shows it the page before and after its edit, measures the page, and lets it fix what it broke. One conversation per chat. |
 | Codex | Runs `codex exec --json` the same way, in Codex's `workspace-write` sandbox (it may change files only in the project folder, with no network). Found on PATH, as the npm CLI, or inside the Codex app from the Microsoft Store. |
 | My own LLM | A model on this PC only: its address must be 127.0.0.1 or localhost, and the studio sends it nothing else over the network. With an OpenAI-compatible server it works through tool calls the studio runs for it (list, read, edit and write project files, picture a page, the brand audit, ask you a question), up to a step limit per message; a server without tools answers with JSON edits. A key, if your server needs one, is typed in Settings and kept sealed with Windows' DPAPI in `studio-secrets.json` (never in git, never sent back to the browser). |
 | Claude API | The `anthropic` SDK: returns its reply and exact file edits. |
-| Request queue | The message waits in `.studio/requests/`; Claude in the desktop app answers it. |
+| Request queue | The message waits in `.studio/requests/`; Claude in the desktop app answers it, with that app's own settings. |
 
 Every file an engine makes or changes records which engine and model did it: in the project's `.studio/authors.json`, and in an HTML page as a comment after the doctype (`<!-- made-by: engine="codex" model="…" action="edited" … -->`, never shown or printed). The Files tab and History show it.
+
+## What to trust
+
+Open pages only in projects you trust, and pair only your own phones.
+
+- **Opening a page.** A design page is a small program. Once you open it, by clicking it or by using it as a template, it can do what you can do in the studio: read and change every project, change the settings and start programs on this PC. The same goes for an SVG picture you click in **Files**. Importing a ZIP and looking at a project's list of designs open nothing.
+- **Looking first.** **Files › Thumbs** makes a picture of every page without opening one. Then rest the mouse on a page's name in **Files** to see its picture; a click opens the page. While the studio only takes a page's picture (thumbnails, PDF, PowerPoint, PNG and what the AI is shown), the page can read its own project's files, read and change what its project's pages have saved, and use the internet and, if you set it up, the Claude API. It can't reach your other projects or the settings. So name a page's files relative to the page: files of another project, and some that are named with the studio's full address, show only in the editor.
+- **The AI.** It follows what a project's files say. When the studio runs Claude Code, its file tools change files only in the project, but read files anywhere. Commands and helper programs that you allow in your own Claude Code settings can do more. When the studio runs Claude Code, the settings, hooks, skills and helper programs in the project (in its `.claude` folder and `.mcp.json`) aren't used, because they can run programs. The `deny` and `ask` rules in those settings still hold, and the project's written rules (`CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules`, or `AGENTS.md`) are still read. For the same reason, Codex isn't started in a project that has its own `.codex` folder.
+- **Phones.** A paired phone can open and change every project and chat with the AI. The connection isn't encrypted, so use it only on your own Wi-Fi.
+- **Other websites** can't use the studio or show it inside their pages. The one exception: a page that knows a file's exact address can load a project's pictures, styles and scripts. A link to the studio that you click still opens it (from a PDF, after one more click).
+- **Programs on this PC** can use the studio, because it has no password.
 
 ## Your brand
 
