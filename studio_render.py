@@ -20,6 +20,8 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
+import studio_text
+
 THUMB_W, THUMB_H = 640, 432
 BROWSERS = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -100,8 +102,11 @@ def take_report(token, name, content):
     return True
 
 
-def dump_dom(settings, url, timeout=60):
-    """The page's DOM after it has rendered (headless browser).
+WINDOW = (1600, 1200)   # px: that of dump_dom, its own frame included
+
+
+def dump_dom(settings, url, timeout=60, size=WINDOW):
+    """The page's DOM after it has rendered (headless browser). size: that of the window, without scroll bars, as render() has it.
 
     When the dump comes back empty (Edge's stdout never reaches a studio started from Git Bash), the page is opened
     once more with ?report=<token>, it sends what it reports (its measure, its PowerPoint text) to the studio, and the
@@ -112,8 +117,8 @@ def dump_dom(settings, url, timeout=60):
     profile = _slots.get()
     try:
         proc = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                               "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--window-size=1600,1200",
-                               "--virtual-time-budget=9000", "--dump-dom", url],
+                               "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), *([] if size is WINDOW else ["--hide-scrollbars"]),
+                               "--window-size=%d,%d" % size, "--virtual-time-budget=9000", "--dump-dom", url],
                               capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     finally:
         _slots.put(profile)
@@ -126,7 +131,7 @@ def dump_dom(settings, url, timeout=60):
     shot = Path(tempfile.gettempdir()) / ("design-studio-report-%s.png" % token)
     try:
         try:
-            render(settings, url + "&report=" + token, shot, 1600, 1200, budget_ms=9000, timeout=timeout)
+            render(settings, url + "&report=" + token, shot, *size, budget_ms=9000, timeout=timeout)
         except Exception:  # noqa: BLE001 - the page may have reported though the picture failed
             pass
         with _reports_cv:
@@ -238,16 +243,25 @@ def pptx_capture(settings, port, project, rel, out_dir, fonts="brand"):
     the page without them (?pptxbg=1). fonts "web" lays the page out in Arial and Georgia first. Returns
     [{"png", "w", "h", "texts", "images"}]."""
     extra = "&pptxfont=web" if fonts == "web" else ""
-    dom = dump_dom(settings, page_url(port, project, rel, extra="&pptx=1" + extra))
-    m = re.search(r'<meta name="studio-pptx" content="([^"]*)"', dom)
-    if not m:
-        raise RuntimeError("the page did not report its text for PowerPoint")
-    pages = json.loads(html.unescape(m.group(1))).get("pages") or []
+
+    def read(size=WINDOW):
+        dom = dump_dom(settings, page_url(port, project, rel, extra="&pptx=1&picture=1" + extra), size=size)
+        m = re.search(r'<meta name="studio-pptx" content="([^"]*)"', dom)
+        if not m:
+            raise RuntimeError("the page did not report its text for PowerPoint")
+        return json.loads(html.unescape(m.group(1)))
+    info = read()
+    if not info.get("pages"):   # a design without pages: its top is the slide, as in page_images, and its text is read in a window of that size
+        extra += "&whole=%d,%d" % NO_PAGES
+        frame = WINDOW[0] - info["window"], WINDOW[1] - info["height"]   # not from outerWidth: on a busy PC that is 0 for a while
+        info = dict(read((NO_PAGES[0] + frame[0], NO_PAGES[1] + frame[1])), window=0)
+    pages = info.get("pages") or []
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     for i, pg in enumerate(pages):
         png = out_dir / ("bg-%02d.png" % (i + 1))
-        render(settings, page_url(port, project, rel, extra="&only=%d&pptxbg=1%s" % (i, extra)), png, pg["w"], pg["h"], scale=2.0)
+        render(settings, page_url(port, project, rel, extra="&only=%d&wide=%d&own=%s&picture=1&pptxbg=1%s" % (i, pg["w"], pg.get("own") or "", extra)),
+               png, pg["w"], pg["h"], scale=2.0, window=info.get("window") or 0)
         pg["png"] = png
     return pages
 
@@ -276,24 +290,29 @@ def print_pdf(settings, port, project, rel, out, timeout=90):
     return out
 
 
-def element_image(settings, port, project, rel, css, w, h, out, scale=2.0):
-    """One element of the page, alone, at its own size (host-shim.js ?el=)."""
-    w, h = max(1, min(8000, int(round(float(w))))), max(1, min(8000, int(round(float(h)))))
-    return render(settings, page_url(port, project, rel, extra="&el=" + quote(css)), out, w, h, scale=scale)
+def element_image(settings, port, project, rel, css, w, h, out, scale=2.0, own="", window=0):
+    """One element of the page, alone, at its own size (host-shim.js ?el=). own, window: its exact size and its paddings in the editor,
+    and how wide the editor's window is."""
+    w, h, window = (max(1, min(8000, int(round(float(n))))) for n in (w, h, window))
+    return render(settings, page_url(port, project, rel, extra="&picture=1&el=%s&wide=%d&own=%s" % (quote(css), w, quote(own))), out, w, h, scale=scale, window=window)
+
+
+NO_PAGES = (1200, 1600)   # px: of a design without pages, the top of this size is its page
 
 
 def page_images(settings, port, project, rel, out_dir, scale=2.0):
     """One PNG per page of the document, each at its own size. Returns [(path, w, h)]."""
     info = measure(settings, port, project, rel) or {}
-    pages = info.get("pages") or []
+    pages, window = info.get("pages") or [], info.get("window") or 0
     out = []
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not pages:
-        pages = [{"w": 1200, "h": 1600}]
+        pages, window = [dict(zip("wh", NO_PAGES))], 0
     for i, pg in enumerate(pages):
         png = out_dir / ("page-%02d.png" % (i + 1))
-        render(settings, page_url(port, project, rel, extra="&only=%d" % i), png, pg["w"], pg["h"], scale=scale)
+        render(settings, page_url(port, project, rel, extra="&only=%d&wide=%d&own=%s&picture=1" % (i, pg["w"], pg.get("own") or "")),
+               png, pg["w"], pg["h"], scale=scale, window=window)
         out.append((png, pg["w"], pg["h"]))
     return out
 
@@ -316,37 +335,53 @@ def preview_size(text):
 
 
 LOWEST = 120   # px: the window's own frame takes 92, and Edge hangs when that leaves nothing for the page. So a low picture is cut from a higher one
+# px of a whole picture. Edge draws into 512 MB, and a page that changes just before its picture is in there twice. Of a page of 8,000 px at
+# three times its size (86 million px) the foot was missing in 8 pictures of 20, so one that is larger than this gets more room
+LARGE = 4e7
+NARROWEST = 50   # px: the studio asks for no window narrower than this, so a narrow picture (an icon's) is cut from a wider one
 
 
-def _keep_rows(png, rows):
-    """Cut a PNG after its first rows. Each row is stored by itself or as what differs from the row above, so the rows that
-    stay need no change."""
+def _crop(png, cols, rows):
+    """Cut a PNG after its first columns and rows. A pixel is stored as itself or as what differs from the ones to its left and in the
+    row above, so what stays needs no change."""
     data = png.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) < 33:   # not a picture that can be cut: leave it as it came
         return
     w, h, bits, colour, _, _, interlaced = struct.unpack(">IIBBBBB", data[16:29])
-    if rows >= h or interlaced or colour not in (0, 2, 4, 6):
+    cols, rows = min(cols, w) if bits == 8 else w, min(rows, h)
+    if (cols, rows) == (w, h) or interlaced or colour not in (0, 2, 4, 6):
         return
-    packed, chunks, at = b"", [], 8
+    packed, chunks, at = [], [], 8
     while at < len(data):
         n, kind = struct.unpack(">I4s", data[at:at + 8])
         if kind == b"IDAT":
-            packed += data[at + 8:at + 8 + n]
+            packed.append((at + 8, at + 8 + n))
         elif kind != b"IEND":
             chunks.append((kind, data[at + 8:at + 8 + n]))
         at += 12 + n
-    chunks[0] = (b"IHDR", struct.pack(">II", w, rows) + chunks[0][1][8:])
-    row = 1 + (w * bits * {0: 1, 2: 3, 4: 2, 6: 4}[colour] + 7) // 8
-    chunks += [(b"IDAT", zlib.compress(zlib.decompress(packed)[:rows * row])), (b"IEND", b"")]
+    chunks[0] = (b"IHDR", struct.pack(">II", cols, rows) + chunks[0][1][8:])
+    long = lambda n: 1 + (n * bits * {0: 1, 2: 3, 4: 2, 6: 4}[colour] + 7) // 8   # the bytes of a row of n pixels
+    # row by row: a page of 8,000 px at three times its size is 450 MB once it is unpacked
+    unpack, pack, rest, out, done = zlib.decompressobj(), zlib.compressobj(), b"", [], 0
+    for piece in (data[i:min(i + (1 << 14), end)] for start, end in packed for i in range(start, end, 1 << 14)):
+        rest += unpack.decompress(piece)
+        whole = min(len(rest) // long(w), rows - done)
+        out += [pack.compress(rest[y * long(w):y * long(w) + long(cols)]) for y in range(whole)]
+        rest, done = rest[whole * long(w):], done + whole
+        if done == rows:
+            break
+    if done < rows:   # it ends too early: leave it as it came
+        return
+    chunks += [(b"IDAT", b"".join(out) + pack.flush()), (b"IEND", b"")]
     png.write_bytes(data[:8] + b"".join(struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d)) for k, d in chunks))
 
 
 def _wait_for_picture(tmp, deadline):
     """Edge's launcher can hand the work to another process and return at once (it does while an Edge update waits
     to be applied), so the picture may land a moment after it returns: wait until the file is there and has stopped
-    growing, or the time is up."""
+    growing, or the time is up, or its folder is gone (its project was renamed or deleted): then no picture will come."""
     last = -1
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and tmp.parent.is_dir():
         size = tmp.stat().st_size if tmp.exists() else -1
         if size > 0 and size == last:
             return
@@ -371,10 +406,15 @@ def _stop_browsers(profile):
         pass
 
 
-def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout=60):
+def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout=60, window=0):
     """Screenshot the viewport (width x height CSS px) at the given scale to `out` (PNG).
 
-    The browser plays the page for budget_ms of virtual time, then takes the picture. A page can stall that mode
+    window: how wide the browser's window is, if that is more. A page can go by it (a padding in %, type in vw, other rules for a
+    narrow window), so a part of a page is pictured in a window as wide as the one it was measured in, and the picture is cut.
+
+    The browser plays the page for budget_ms of virtual time, then takes the picture. Just before that the window loses its frame, and
+    what a page or its host-shim.js changes then has to be drawn first: without --run-all-compositor-stages-before-draw a part of a
+    picture was missing now and then (3 of 10 pictures of one wide, low card). A page can stall that mode
     (some heavy 3D pages never finish loading in it, though they draw at once in real time): when no picture comes,
     the stuck browser is stopped and the page is pictured once more in real time, as soon as it has loaded."""
     browser = find_browser(settings)
@@ -382,6 +422,8 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
         raise RuntimeError("No Edge or Chrome found for rendering (set browser_path in studio-settings.json).")
     out = Path(out).resolve()   # the browser saves a relative path against its own folder, not ours
     out.parent.mkdir(parents=True, exist_ok=True)
+    width, height = int(width), int(height)
+    across, down = max(NARROWEST, width, int(window)), max(LOWEST, height)
     tmp = out.with_name(out.stem + "." + os.urandom(3).hex() + ".render-tmp.png")   # two renders of one page never share it
     profile = _slots.get()
     once = None   # the real-time attempt's own profile: the stopped browser may have left the slot's profile locked
@@ -390,18 +432,23 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
     try:
         for attempt in (1, 2):
             if attempt == 1:
-                prof, timing = profile, "--virtual-time-budget=%d" % budget_ms
+                prof, timing = profile, ["--virtual-time-budget=%d" % budget_ms, "--run-all-compositor-stages-before-draw"]
             else:
                 once = Path(tempfile.mkdtemp(prefix="design-studio-render-once-"))
-                prof, timing = once, "--timeout=%d" % max(3000, min(int(budget_ms), 8000))
+                prof, timing = once, ["--timeout=%d" % max(3000, min(int(budget_ms), 8000))]
             args = [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                     "--no-default-browser-check", "--disable-extensions", *kept_apart(url), "--mute-audio", "--user-data-dir=" + str(prof),
-                    "--window-size=%d,%d" % (max(50, int(width)), max(LOWEST, int(height))), timing]
+                    "--window-size=%d,%d" % (across, down), *timing]
             if abs(scale - 1.0) > 0.001:
                 args.append("--force-device-scale-factor=%.4f" % scale)
+            if across * down * scale * scale > LARGE:
+                args.append("--force-gpu-mem-available-mb=2048")
             started = time.monotonic()
+            # the real-time try takes its picture a moment after the page has loaded (or has had its time), so &now=1 has host-shim.js
+            # put the page or the element alone at once, instead of after the time it gives a page to settle
+            shown = url if attempt == 1 else url + ("&" if "?" in url else "?") + "now=1"
             try:
-                proc = subprocess.run(args + ["--screenshot=" + str(tmp), url], capture_output=True, text=True,
+                proc = subprocess.run(args + ["--screenshot=" + str(tmp), shown], capture_output=True, text=True,
                                       timeout=timeout, creationflags=flags, encoding="utf-8", errors="replace")
                 said = (proc.stderr or proc.stdout or "")[-300:]
             except subprocess.TimeoutExpired:
@@ -410,15 +457,19 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
             if tmp.exists() and tmp.stat().st_size > 0:
                 break
             _stop_browsers(prof)
+            if not tmp.parent.is_dir():   # the project was renamed or deleted meanwhile: a second try has nowhere to put its picture either
+                break
     finally:
         _slots.put(profile)
         if once is not None:
             _stop_browsers(once)
             shutil.rmtree(once, ignore_errors=True)
     if not tmp.exists():
+        if not tmp.parent.is_dir():
+            raise RuntimeError("The picture's folder is gone: its project was renamed or deleted while the picture was made.")
         raise RuntimeError("The browser made no picture: " + said)
-    if int(height) < LOWEST:
-        _keep_rows(tmp, max(1, round(int(height) * scale)))
+    if (across, down) != (width, height):
+        _crop(tmp, max(1, round(width * scale)), max(1, round(height * scale)))
     os.replace(tmp, out)
     return out
 
@@ -426,7 +477,7 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
 def page_shot(settings, port, project_root, project, rel, out, highlight=None, scale=1.0):
     """The whole page at its preview size (or 1200 wide), as Claude is shown it. scale < 1 makes a smaller picture
     (the owner's own model is shown pages at half size: a picture costs it reading time)."""
-    text = (Path(project_root) / rel).read_text(encoding="utf-8", errors="replace")
+    text = studio_text.read(Path(project_root) / rel)
     size = preview_size(text) or (1200, 1600)
     w, h = size[0], min(max(size[1], 600), 4000)
     deck = re.search(r"<deck-stage\b[^>]*>(.*?)</deck-stage>", text, re.S | re.I)
@@ -481,7 +532,7 @@ def anim_times(text):
 
 def anim_stills(settings, port, project_root, project, rel, prefix):
     """Pictures of an animation at the moments anim_times() picks: [(path, second, what)], or []."""
-    text = (Path(project_root) / rel).read_text(encoding="utf-8", errors="replace")
+    text = studio_text.read(Path(project_root) / rel)
     times = anim_times(text)
     if not times:
         return []
@@ -507,7 +558,7 @@ def thumb_path(project_root, rel):
 
 
 def thumbnail(settings, port, project_root, project, rel):
-    text = (Path(project_root) / rel).read_text(encoding="utf-8", errors="replace")
+    text = studio_text.read(Path(project_root) / rel)
     w = (preview_size(text) or (1200, 0))[0]
     scale = THUMB_W / float(w)
     out = thumb_path(project_root, rel)

@@ -10,9 +10,11 @@ Run from PowerShell (Edge's headless mode does not start from Git Bash):
 """
 import io
 import json
+import math
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -29,7 +31,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from test_archives import Archives, sample  # noqa: F401 - the archive tests run with these
+from test_archives import Archives, Files, sample  # noqa: F401 - the archive tests run with these
 
 ROOT = Path(__file__).resolve().parent.parent
 DS = "Sample Design System"
@@ -111,6 +113,25 @@ def tearDownModule():
     if "Traceback" in log:
         print("\nServer errors during the run:\n" + log[-4000:])
     shutil.rmtree(S["tmp"], ignore_errors=True)
+    for p in Path(tempfile.gettempdir()).glob("design-studio-render-profile-%s-*" % S["base"].rsplit(":", 1)[1]):   # the profiles of its picture browser
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def own_browser(case, tag):
+    """studio_render in this process, with a picture browser of its own whose profiles go when the test ends."""
+    import studio_render
+    slots = studio_render._slots
+    studio_render.use_profiles("%s-%d" % (tag, os.getpid()))
+    mine = list(studio_render._slots.queue)
+
+    def tidy():
+        studio_render._slots = slots
+        for p in mine:
+            if p.exists():
+                studio_render._stop_browsers(p)
+                shutil.rmtree(p, ignore_errors=True)
+    case.addCleanup(tidy)
+    return studio_render
 
 
 def url(api, **q):
@@ -369,6 +390,7 @@ class T5Engines(unittest.TestCase):
             self.assertEqual((c["loads"], c["add"]), ("1", str(S["projects"] / PROJECT)), "but its written rules load")
             self.assertTrue(c["settings"]["permissions"]["blockWritesOutsideWorkingDirectories"], "and it changes files in the project only")
         self.assertFalse(any("Your Claude Code is" in line for line in j["log"]), j["log"])
+        self.assertFalse(get("engine", fresh="1")["claude-code"]["old"])
         version = S["tmp"] / "fake-claude.log.version"   # an older Claude Code: the log says what it doesn't keep out
         version.write_text("2.1.300 (Claude Code)", encoding="utf-8")
         self.addCleanup(version.unlink)
@@ -376,6 +398,7 @@ class T5Engines(unittest.TestCase):
         j, _ = run_job({"project": PROJECT, "path": PAGE, "instruction": "Mark the page"})
         self.assertTrue(any("Your Claude Code is 2.1.300." in line for line in j["log"]), j["log"])
         self.assertEqual(get("engine", fresh="1")["claude-code"]["note"], "ready, but version 2.1.300 is too old: update it to 2.1.314 or newer")
+        self.assertTrue(get("engine")["claude-code"]["old"], "Settings says 'Too old', not 'Ready'")
 
     def test_claude_code_from_npm(self):
         """npm installs a claude.cmd. Windows would hand its arguments to the command shell, so the studio starts the program behind it."""
@@ -553,6 +576,52 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
         self.assertIn("files of another project: pictured-other.svg (in %s)." % DS, text)
         self.assertRegex(text, r"the page reported 1 error\(s\) while it loaded: missing file: img could not load \S*none\.png")
 
+    def test_an_editable_slide_takes_no_picture_of_another_project(self):
+        """The studio itself puts a page's plain pictures on the slide: those of its own project, as in the page's picture."""
+        def square(*color):
+            part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+            return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 40, 40, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes(color) * 40) * 40)) + part(b"IEND", b"")
+        own, others = square(31, 111, 178), square(208, 2, 27)
+        for f, data in ((S["projects"] / PROJECT / "own.png", own), (S["projects"] / DS / "others.png", others)):
+            f.write_bytes(data)
+            self.addCleanup(f.unlink)
+        (S["projects"] / PROJECT / "two-pictures.html").write_text("<!DOCTYPE html><title>Two pictures</title><article style='width:600px;height:400px'><p>Words</p>"
+                                                                   "<img src='own.png' width='40' height='40'><img src='../%s/others.png' width='40' height='40'></article>" % DS, encoding="utf-8")
+        slides = zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="two-pictures.html", editable=1)))
+        pictures = [slides.read(n) for n in slides.namelist() if n.startswith("ppt/media/")]
+        self.assertIn(own, pictures)
+        self.assertNotIn(others, pictures)
+
+    def test_a_picture_is_cut_to_size(self):
+        import studio_render
+        def picture(rows, w=60, h=50):   # red at the left, blue from the 21st column on, and every row says that it is like the one above
+            raw = b"".join((b"\0" + b"\xd0\x02\x1b" * 20 + b"\x1f\x6f\xb2" * (w - 20)) if y == 0 else b"\2" + bytes(w * 3) for y in range(rows))
+            part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+            packed = zlib.compress(raw)
+            return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", packed[:20]) + part(b"IDAT", packed[20:]) + part(b"IEND", b"")
+        f = S["tmp"] / "cut.png"
+        f.write_bytes(picture(50))
+        studio_render._crop(f, 30, 40)
+        self.assertEqual([png_pixel(f.read_bytes(), x, 39) for x in (19, 21)], [(30, 40, (208, 2, 27)), (30, 40, (31, 111, 178))])
+        f.write_bytes(picture(10))   # one that ends too early stays as it came
+        studio_render._crop(f, 30, 40)
+        self.assertEqual(f.read_bytes(), picture(10))
+
+    def test_a_very_large_picture_gets_more_room(self):
+        """The foot of a page of 8,000 px, exported at three times its size, was missing now and then: Edge had no memory left to draw it."""
+        from unittest import mock
+        import studio_render
+        more = []
+
+        def browser(args, **k):
+            more.append("--force-gpu-mem-available-mb=2048" in args)
+            Path(next(a for a in args if a.startswith("--screenshot="))[13:]).write_bytes(b"a picture")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(studio_render.subprocess, "run", browser):
+            for height in (1600, 8000):
+                studio_render.render({}, "http://127.0.0.1:1/", S["tmp"] / "large.png", 1200, height, scale=3)
+        self.assertEqual(more, [False, True])
+
     def test_a_low_element_is_pictured_whole(self):
         """Edge can hang on a window lower than about 95 px, so a low picture is cut from a higher one."""
         (S["projects"] / PROJECT / "low.html").write_text("<!DOCTYPE html><title>Low</title><body style='margin:0'><h1>Something else</h1><div id='low' style='box-sizing:border-box;"
@@ -574,6 +643,679 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
         at = "%s/p/%s/" % (S["base"], PROJECT.replace(" ", "%20"))
         self.assertEqual(sorted(re.findall(rb"/URI +\(([^)]*)\)", data)), sorted([(at + "other.html").encode(), (at + "drawn.html").encode(), b"https://example.com/"]))
         self.assertEqual(data[int(re.search(rb"startxref\s+(\d+)", data).group(1)):][:4], b"xref", "every part of the PDF is still where its list says")
+
+
+class T9DeckSlideAlone(unittest.TestCase):
+    """"PNG of the selected element" on a slide deck. deck-stage.js holds its slides in place with !important rules of its own, which win
+    over the corner the studio gives the element: from the second slide on the picture was empty, and the first sat 40 px too low."""
+
+    def test_every_slide_comes_out_whole(self):
+        folder = S["projects"] / PROJECT
+        component = folder / "deck-stage.js"
+        if not component.exists():
+            shutil.copyfile(ROOT / "starters" / "components" / "deck-stage.js", component)
+            self.addCleanup(component.unlink)
+        page = folder / "deck-colours.html"
+        page.write_text("<!DOCTYPE html><title>Colours</title><body style='margin:0'><deck-stage width='480' height='270'>"
+                        + "".join("<section data-label='Slide %d' style='background:%s'></section>" % (i, c) for i, c in enumerate(("#d0021b", "#2e7d32", "#1f6fb2"), 1))
+                        + "</deck-stage><script src='deck-stage.js'></script>", encoding="utf-8")
+        self.addCleanup(page.unlink)
+        for n, colour in ((1, (208, 2, 27)), (3, (31, 111, 178))):   # the first, which sat low, and the last, which was empty
+            data = get_bytes("export/element", project=PROJECT, path="deck-colours.html", css="deck-stage > section:nth-of-type(%d)" % n, w=480, h=270)
+            self.assertEqual(png_pixel(data, 10, 10), (960, 540, colour), "slide %d: its top left corner is the picture's" % n)
+            self.assertEqual(png_pixel(data, 950, 530)[2], colour, "slide %d: and so is its bottom right corner" % n)
+
+
+class T9OnACanvas(unittest.TestCase):
+    """A page or an element that is alone in its picture lies at the window's top left corner. A canvas that is moved or zoomed holds it
+    elsewhere, and what lies around it can cut it there: the picture showed another part of it, or nothing."""
+    BOX = "background:linear-gradient(90deg,#d0021b 50%,#1f6fb2 50%);border-bottom:40px solid #2e7d32;box-sizing:border-box"
+    RED, GREEN, BLUE = (208, 2, 27), (46, 125, 50), (31, 111, 178)
+    WHOLE = [RED, RED, BLUE, BLUE, GREEN, GREEN]
+
+    def page(self, name, body):
+        page = S["projects"] / PROJECT / name
+        page.write_text("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Canvas</title></head><body style='margin:0;background:#fff'>" + body + "</body></html>", encoding="utf-8")
+        self.addCleanup(page.unlink)
+
+    def corners(self, data, w, h):
+        return [png_pixel(data, x, y)[2] for x, y in ((5, 5), (w // 2 - 12, 5), (w // 2 + 12, 5), (w - 6, 5), (5, h - 6), (w - 6, h - 6))]
+
+    def test_an_element(self):
+        fits = "<script>const f = () => { c.style.transform = 'translate(10px,20px) scale(' + Math.min(innerWidth / 1600, innerHeight / 900) + ')'; }; f(); addEventListener('resize', f);</script>"
+        for name, canvas, own, after, w, h in (("half-size", "transform:translate(120px,90px) scale(.5);width:1200px", "", "", 200, 100),
+                                               ("fits-the-window", "width:1600px;height:900px", "", fits, 300, 150),
+                                               ("its-own-scale", "", "transform:scale(1.5)", "", 600, 300),
+                                               ("fits-by-an-observer", "width:1600px;height:900px", "", fits.replace("addEventListener('resize', f)", "document.body.style.height = '100vh'; new ResizeObserver(f).observe(document.body)"), 400, 200),
+                                               ("turned", "", "transform:rotate(10deg)", "", 400, 200),
+                                               ("in-a-turned-parent", "transform:rotate(12deg);margin:150px", "", "", 400, 200),
+                                               ("in-a-slanted-section", "clip-path:polygon(0 60%,100% 20%,100% 100%,0 100%);height:500px", "", "", 400, 200),
+                                               ("in-a-glass-card", "backdrop-filter:blur(8px);overflow:hidden;margin:80px;width:700px;height:300px", "", "", 400, 200),
+                                               ("in-a-card-that-keeps-to-itself", "contain:paint;margin:80px;width:300px;height:200px", "", "", 400, 200),
+                                               ("in-a-part-that-waits-below", "margin-top:4000px;content-visibility:auto", "", "", 400, 200),
+                                               ("with-slow-changes", "transform:translate(80px,40px) scale(.7)", "", "<style>*{transition:all 1s}</style>", 400, 200),
+                                               ("in-a-component", "", "", "<script>customElements.define('my-card', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML ="
+                                                " '<div style=\"margin:90px;width:200px;height:90px;overflow:hidden;transform:scale(.8)\"><slot></slot></div>'; } }); const b = document.getElementById('box'), m = document.createElement('my-card');"
+                                                " b.replaceWith(m); m.append(b);</script>", 400, 200)):
+            with self.subTest(name):
+                self.page("t9-%s.html" % name, "<div id='c' style='transform-origin:0 0;%s'><div style='height:60px'></div><div id='box' style='margin-left:200px;width:400px;height:200px;%s;%s'></div></div>%s"
+                          % (canvas, self.BOX, own, after))
+                data = get_bytes("export/element", project=PROJECT, path="t9-%s.html" % name, css="#box", w=w, h=h)
+                self.assertEqual(png_pixel(data, 0, 0)[:2], (2 * w, 2 * h))
+                self.assertEqual(self.corners(data, 2 * w, 2 * h), self.WHOLE)
+
+    def test_a_narrow_one(self):   # Edge makes no window under 50 px, so an icon had a white strip beside it
+        self.page("t9-narrow.html", "<div id='box' style='width:24px;height:140px;%s'></div>" % self.BOX)
+        data = get_bytes("export/element", project=PROJECT, path="t9-narrow.html", css="#box", w=24, h=140)
+        self.assertEqual(png_pixel(data, 0, 0)[:2], (48, 280))
+        self.assertEqual([png_pixel(data, x, y)[2] for x, y in ((2, 2), (45, 2), (45, 277))], [self.RED, self.BLUE, self.GREEN])
+
+    def test_a_drawing_on_a_canvas(self):   # which has a size of its own too, whatever the zoom, and may have a border
+        self.page("t9-drawing.html", "<div style='transform:scale(.5);transform-origin:0 0'><svg id='box' width='60' height='150' style='margin:40px;display:block'><rect width='30' height='150' fill='#d0021b'/>"
+                  "<rect x='30' width='30' height='150' fill='#1f6fb2'/></svg></div><div style='zoom:.5'><svg id='framed' width='60' height='150' style='border:10px solid #2e7d32'><rect width='60' height='150' fill='#d0021b'/></svg></div>")
+        data = get_bytes("export/element", project=PROJECT, path="t9-drawing.html", css="#box", w=60, h=150)
+        self.assertEqual([png_pixel(data, x, y) for x, y in ((3, 3), (116, 296))], [(120, 300, self.RED), (120, 300, self.BLUE)])
+        data = get_bytes("export/element", project=PROJECT, path="t9-drawing.html", css="#framed", w=80, h=170)
+        self.assertEqual([png_pixel(data, x, y) for x, y in ((3, 3), (156, 336), (24, 24), (136, 316))], [(160, 340, c) for c in (self.GREEN, self.GREEN, self.RED, self.RED)])
+
+    def test_an_element_of_a_page_that_goes_by_its_window(self):
+        """The picture was taken in a window as small as the element. One of three cards in a row came out as a narrow strip, and what only a
+        wide window shows not at all. The editor says how wide its window is, and what size and paddings the element has there."""
+        self.page("t9-window.html", "<style>html{scrollbar-width:none}.row{display:flex;gap:20px;padding:20px}.row>div{flex:1;height:150px} #menu{display:none;width:300px;height:90px}"
+                  " @media(min-width:900px){#menu{display:block}} #pad{width:400px;padding:0 5%%;background:#ffd400}#pad>i{display:block;height:80px} #fits{min-width:30%%;width:90px;height:120px}"
+                  " #words{display:inline-block;font:10.3px Arial;background:#fff}#words>i{display:inline-block;width:40.3px;height:60px} td{padding:0;height:50px}"
+                  " i,.box{%s}</style><div class='row'><div></div><div id='third' class='box'></div><div></div></div><div id='menu' class='box'></div><main style='width:1000px'><div id='pad'><i></i></div><div id='fits' class='box'></div></main>"
+                  "<div style='transform:scale(.4);transform-origin:0 0'><span id='words'><i></i> <i></i></span><p><b id='line' style='font:10.3px/1 Arial'><u></u> <u></u></b></div>"
+                  "<table style='border-spacing:8px'><tr id='apart'><td style='width:100px;background:#d0021b'></td><td style='width:100px;background:#1f6fb2'></td></tr></table>"
+                  "<div style='display:table;width:300px'><div id='divs' style='display:table-row'><span style='display:table-cell;width:30%%;height:40px;background:#d0021b'></span><span style='display:table-cell;background:#1f6fb2'></span></div></div>"
+                  "<table style='border-collapse:collapse'><tr><td rowspan='2' style='width:100px'></td><td style='width:100px'></td></tr><tr id='under'><td style='background:#1f6fb2'></td></tr></table>"
+                  "<p><b id='link' style='font:20px/60px Arial'><u></u></b><style>u{display:inline-block;width:40.3px;height:14px;background:#d0021b}</style>"
+                  "<table style='width:70%%;border-collapse:collapse'><tr id='cells'><td style='width:20%%;background:#d0021b'></td><td style='background:#2e7d32'></td><td style='width:30%%;background:#1f6fb2'></td></tr></table>"
+                  "<div id='over' style='width:300px'><i style='display:block;margin-top:50px;height:120px'></i></div>"
+                  "<div id='wrapped' style='width:300px'><div style='display:contents'><i style='display:block;position:relative;top:10%%;margin-top:50px;height:120px'></i></div></div>"
+                  "<div id='share' style='width:300px'><div style='height:100%%'><i style='display:block;height:80px;border:0'></i></div><p style='margin:0;height:40px;background:#2e7d32'></p></div>"
+                  "<table><tr id='tall'><td style='width:100px;height:60px;padding:20px 0;vertical-align:bottom;background:#ffd400'><i style='display:block;height:20px;border:0'></i></td></tr></table>"
+                  "<table id='table' style='width:300px;border-spacing:0'><caption style='height:40px;background:#ffd400'></caption><tr><td style='height:50px;background:#d0021b'></td></tr><tr><td style='height:50px;background:#2e7d32'></td></tr></table>"
+                  "<table><tr id='span'><td rowspan='2' style='width:50px'></td><td style='width:50px;height:60px;background:#ffd400'><i style='display:block;height:20px;border:0'></i></td></tr><tr><td></td></tr></table>"
+                  "<table><tr><td style='height:200px'></td><td id='cell' style='width:100px;background:#ffd400'><i style='display:block;height:80px'></i></td></tr></table>"
+                  "<script>addEventListener('load', () => { document.title = JSON.stringify([innerWidth, Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, window.__studioOwn(e)]))]); });</script>" % self.BOX)
+        dom = own_browser(self, "test-window").dump_dom({}, "%s/p/%s/t9-window.html?studio=1" % (S["base"], PROJECT.replace(" ", "%20")))
+        window, asked = json.loads(re.search(r"<title>(.*?)</title>", dom).group(1))
+
+        def picture(name):
+            w, h = (math.ceil(asked[name][k]) for k in "wh")
+            data = get_bytes("export/element", project=PROJECT, path="t9-window.html", css="#" + name, w=w, h=h, own=asked[name]["own"], window=window)
+            self.assertEqual(png_pixel(data, 0, 0)[:2], (2 * w, 2 * h), name)
+            return data, 2 * w, 2 * h
+        for name, width in (("third", (window - 80) / 3), ("menu", 300), ("fits", 300), ("over", 300), ("wrapped", 300), ("share", 300)):   # the margins over the first parts of two lie outside of them
+            data, w, h = picture(name)
+            self.assertAlmostEqual(w / 2, width, delta=1, msg=name)
+            self.assertEqual(self.corners(data, w, h), self.WHOLE, name)
+        data, w, h = picture("pad")   # 5 % of its column, not of the window
+        self.assertEqual([png_pixel(data, x, 9)[2] for x in (94, 106, w - 106, w - 94)], [(255, 212, 0), self.RED, self.BLUE, (255, 212, 0)])
+        data, w, h = picture("words")   # on a zoomed canvas its size is known by the whole px: a little less, and the second one went to the next line
+        self.assertEqual([png_pixel(data, x, 20)[2] for x in (4, 74, w - 74, w - 6)], [self.RED, self.BLUE] * 2)
+        data, w, h = picture("line")
+        self.assertEqual([png_pixel(data, x, 6)[2] for x in (6, w - 6)], [self.RED] * 2)
+        data, w, h = picture("apart")   # and the gap around the cells stays outside
+        self.assertEqual((w, h, [png_pixel(data, x, y)[2] for x, y in ((3, 3), (w - 4, h - 4))]), (416, 100, [self.RED, self.BLUE]))
+        data, w, h = picture("divs")   # a table made of other tags
+        self.assertEqual([png_pixel(data, round(w * at), 40)[2] for at in (.02, .28, .32, .98)], [self.RED, self.RED, self.BLUE, self.BLUE])
+        data, w, h = picture("under")   # a cell of the row above reaches into this one: its place stays
+        self.assertEqual([png_pixel(data, round(w * at), 50)[2] for at in (.02, .48, .52, .98)], [(255, 255, 255)] * 2 + [self.BLUE] * 2)
+        data, w, h = picture("link")   # words in a line lie where they do in it, whatever the line's height
+        self.assertEqual((h < 60, png_pixel(data, 20, 20)[2], png_pixel(data, 20, h - 3)[2]), (True, self.RED, (255, 255, 255)))
+        data, w, h = picture("cell")   # what is in the middle of its height stays there
+        self.assertEqual([png_pixel(data, 20, y)[2] for y in (110, 130, 270, 290)], [(255, 212, 0), self.RED, self.GREEN, (255, 212, 0)])
+        data, w, h = picture("tall")   # and what is at its foot, there: the cell is as high as it was, with its paddings
+        self.assertEqual((h, [png_pixel(data, 20, y)[2] for y in (110, 130, 150, 170)]), (200, [(255, 212, 0), self.RED, self.RED, (255, 212, 0)]))
+        data, w, h = picture("table")   # its caption counts once
+        self.assertEqual((h, [png_pixel(data, 20, y)[2] for y in (70, 90, 170, 190, 270)]), (280, [(255, 212, 0), self.RED, self.RED, self.GREEN, self.GREEN]))
+        data, w, h = picture("span")   # not one that goes on in the next row
+        self.assertEqual([png_pixel(data, w - 90, y)[2] for y in (30, 60, 90)], [(255, 212, 0), self.RED, (255, 212, 0)])
+        data, w, h = picture("cells")   # each as wide as in its table
+        self.assertEqual([png_pixel(data, round(w * at), 40)[2] for at in (.01, .19, .21, .69, .71, .99)], [c for c in (self.RED, self.GREEN, self.BLUE) for _ in (1, 2)])
+
+    def test_a_page(self):
+        def one(style):
+            return "<section class='page' style='%s;%s'></section>" % (style, self.BOX)
+        for name, body, w, h, foot in (("moved", "<div style='transform:translate(120px,90px)'>" + one("width:612px;height:792px") + "</div>", 612, 792, 752),
+                                       ("held-where-it-was", "<div style='will-change:transform'>" + one("width:360px;height:240px") + "</div>", 360, 240, 200),
+                                       ("its-own-scale", one("width:360px;height:240px;transform:scale(.5);transform-origin:0 0"), 180, 120, 100),
+                                       ("turned", "<div style='padding:80px'>" + one("width:360px;height:240px;transform:rotate(-4deg)") + "</div>", 360, 240, 200),
+                                       ("as-wide-as-its-column", "<main style='max-width:900px;padding:30px'>" + one("height:240px;min-width:100%") + "</main>", 900, 240, 200),
+                                       ("with-room-around-its-words", "<main style='max-width:900px'>" + one("box-sizing:content-box!important;height:200px;padding:0 60px") + "</main>", 900, 240, 200),
+                                       ("half-as-wide-as-the-window", one("width:50vw;max-width:90%;height:240px"), 788, 240, 200),
+                                       ("zoomed", "<div style='zoom:.75'>" + one("height:240px") + "</div>", 1576, 180, 150),
+                                       ("as-high-as-its-row", "<div style='display:flex'>" + one("flex:1") + "<section class='page' style='flex:1;height:300px'></section></div>", 788, 300, 260),
+                                       ("half-as-high-as-its-stage", "<div style='height:600px;transform:translate(9px,9px)'>" + one("width:360px;height:50%") + "</div>", 360, 300, 260),
+                                       ("with-a-padding-of-its-column", "<main style='width:800px'>" + one("box-sizing:content-box!important;width:600px;height:200px;padding:0 10%") + "</main>", 760, 240, 200),
+                                       ("whose-first-part-has-a-margin", "<section class='page' style='width:360px;background:#999'><header style='margin-top:20px'><i style='display:block;margin:60px 0;height:240px;%s'></i></header></section>" % self.BOX, 360, 240, 200),
+                                       ("with-its-parts-in-columns", "<section class='page' style='width:360px;column-count:2;column-gap:0'>" + "".join("<div style='height:66.328125px;break-inside:avoid;background:%s'></div>" % c
+                                                                       for c in ("#d0021b", "#d0021b", "#2e7d32", "#1f6fb2", "#1f6fb2", "#2e7d32")) + "</section>", 360, 199, 133),   # with a hair less, the third one goes on in the next column
+                                       ("whose-first-part-has-a-margin-below-0", "<div style='padding-top:60px'><section class='page' style='width:360px'><i style='display:block;margin:-30px 0 0;height:240px;%s'></i></section></div>" % self.BOX, 360, 240, 200),
+                                       ("whose-part-wants-all-of-a-height-that-is-not-set", "<section class='page' style='width:360px;min-height:100px'><div style='height:100%%'><i style='display:block;height:200px;%s;border:0'></i></div>"
+                                        "<p style='margin:0;height:40px;background:#2e7d32'></p></section>" % self.BOX, 360, 240, 200),   # so it gets what its words need. Of one that is set it does get all:
+                                       ("turned-and-the-same", "<section class='page' style='width:360px;margin:80px;transform:rotate(-4deg)'><div style='height:100%%'><i style='display:block;height:200px;%s;border:0'></i></div>"
+                                        "<p style='margin:0;height:40px;background:#2e7d32'></p></section>" % self.BOX, 360, 240, 200),
+                                       ("that-is-a-table-with-a-caption", "<table class='page' style='width:360px;border-spacing:0'><caption style='height:100px;padding:0;background:linear-gradient(90deg,#d0021b 50%,#1f6fb2 50%)'></caption>"
+                                        "<tr><td style='height:100px;padding:0;background:linear-gradient(90deg,#d0021b 50%,#1f6fb2 50%)'></td></tr><tr><td style='height:40px;padding:0;background:#2e7d32'></td></tr></table>", 360, 240, 200),
+                                       ("whose-part-is-as-high-as-it", "<div style='display:flex;height:240px'><section class='page' style='width:360px'><i style='display:block;height:100%%;%s'></i></section></div>" % self.BOX, 360, 240, 200),
+                                       ("that-goes-by-its-window", "<style>i{display:block;width:25vw;height:240px;%s}@media(max-width:700px){i{background:#999!important}}</style><section class='page' style='width:394px'><i></i></section>" % self.BOX, 394, 240, 200),
+                                       ("whose-script-never-rests", "<div id='c' style='transform:translate(120px,90px)'>" + one("width:360px;height:240px") + "</div><script>const was = c.getAttribute('style');"
+                                        " new MutationObserver(() => { if (c.getAttribute('style') !== was) c.setAttribute('style', was); }).observe(c, {attributes: true})</script>", 360, 240, 200),
+                                       ("on-a-canvas-that-moves-on-and-on", "<div id='c'>" + one("width:360px;height:240px") + "</div><script>let n = 0; const t = setInterval(() => {"
+                                        " c.style.transform = 'translate(' + ++n + 'px,40px) scale(.5)'; if (n === 90) clearInterval(t); }, 8);</script>", 180, 120, 100),
+                                       ("small-in-a-small-window", "<div id='c' style='width:1600px;height:900px;transform-origin:0 0'>" + one("width:800px;height:450px") + "</div>"
+                                        "<script>const f = () => { c.style.transform = 'scale(' + innerWidth / 8000 + ')'; }; f(); addEventListener('resize', f);</script>", 158, 89, 81)):
+            with self.subTest(name):
+                self.page("t9-page-%s.html" % name, body)
+                z = zipfile.ZipFile(io.BytesIO(get_bytes("export/png", project=PROJECT, path="t9-page-%s.html" % name, scale=1)))
+                data = z.read(z.namelist()[0])
+                self.assertEqual(png_pixel(data, 0, 0)[:2], (w, h))
+                self.assertEqual(self.corners(data, w, h), self.WHOLE)
+                self.assertEqual([png_pixel(data, w - 9, foot + d)[2] for d in (-3, 3)], [self.BLUE, self.GREEN], "at its own size: the strip at its foot begins where it should")
+        slide = zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="t9-page-half-as-wide-as-the-window.html", editable=1))).read("ppt/media/image1.png")
+        self.assertEqual((png_pixel(slide, 0, 0)[:2], self.corners(slide, 1576, 480)), ((1576, 480), self.WHOLE), "the picture behind the text of an editable slide")
+        self.assertEqual([png_pixel(slide, 1560, 400 + d)[2] for d in (-3, 3)], [self.BLUE, self.GREEN], "and it is not stretched")
+        slide = zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="t9-page-that-goes-by-its-window.html", editable=1))).read("ppt/media/image1.png")
+        self.assertEqual(self.corners(slide, 788, 480), self.WHOLE, "and it goes by the same window")
+
+    def test_a_first_part_that_is_moved(self):   # it lies lower by itself: only its margin is taken off. And one that has room over it keeps that
+        def one(own, first):
+            return "<section class='page' style='width:360px;height:240px;%s;border:0;%s'><u style='display:block;width:20px;height:20px;background:#ffd400;%s'></u></section>" % (self.BOX, own, first)
+        self.page("t9-moved-part.html", one("", "position:relative;top:12px;margin-top:30px") + one("margin-top:40px;padding-top:12px", ""))
+        z = zipfile.ZipFile(io.BytesIO(get_bytes("export/png", project=PROJECT, path="t9-moved-part.html", scale=1)))
+        self.assertEqual([[png_pixel(z.read(n), 10, y)[2] for y in (8, 16, 28, 36)] for n in z.namelist()], [[self.RED, (255, 212, 0), (255, 212, 0), self.RED]] * 2)
+
+    def test_the_type_of_an_editable_slide_is_as_large_as_it_is_drawn(self):
+        self.page("t9-type.html", "<div style='transform:scale(.5);transform-origin:0 0'><section class='page' style='width:800px;height:500px'><h1 style='margin:0;font:40px/60px Arial;letter-spacing:4px'>Half as large</h1>"
+                  "<b style='display:block;width:2px;height:2px;font:8px/9px Arial'>tiny</b></section></div>")   # too small to tell its own size from
+        slide = zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="t9-type.html", editable=1))).read("ppt/slides/slide1.xml").decode("utf-8")
+        self.assertRegex(slide, r'<a:rPr[^>]* sz="2000"[^>]* spc="200"', "20 of the 400 px that the slide is wide")
+        self.assertRegex(slide, r'<a:rPr[^>]* sz="400"[^>]*>(?:(?!</a:rPr>).)*</a:rPr><a:t>tiny<')
+
+    def test_present_shows_all_of_it(self):
+        self.page("t9-margins.html", "<section class='page' style='width:450px'><i style='display:block;margin:50px 0;height:300px;%s'></i></section>" % self.BOX)
+        out = S["tmp"] / "present.png"
+        own_browser(self, "test-margins").render({}, "%s/p/%s/t9-margins.html?studio=1&present=1" % (S["base"], PROJECT.replace(" ", "%20")), out, 900, 600)
+        self.assertEqual(self.corners(out.read_bytes(), 900, 600), self.WHOLE, "margins over its first part and under its last are not in it")
+        for name, around, size, beside in (("on-a-canvas", "transform:translate(120px,90px)", "width:450px;height:300px", ""),
+                                           ("as-high-as-the-one-beside-it", "display:flex", "flex:0 0 450px", "<section class='page' style='flex:1;height:300px'></section>"),
+                                           ("as-high-as-its-stage", "height:300px", "width:450px;height:100%", "")):
+            with self.subTest(name):
+                self.page("t9-%s.html" % name, "<div style='%s'><section class='page' style='%s;%s'></section>%s</div>" % (around, size, self.BOX, beside))
+                out = S["tmp"] / "present.png"
+                own_browser(self, "test-present").render({}, "%s/p/%s/t9-%s.html?studio=1&present=1" % (S["base"], PROJECT.replace(" ", "%20"), name), out, 900, 600)
+                self.assertEqual(self.corners(out.read_bytes(), 900, 600), self.WHOLE)
+
+    PLACE = "document.title = [r.left, r.top, innerWidth - r.right, innerHeight - r.bottom].map(Math.round).join(' ')"
+
+    def presented(self, studio_render, name, more=""):
+        dom = studio_render.dump_dom({}, "%s/p/%s/%s?studio=1&present=1%s" % (S["base"], PROJECT.replace(" ", "%20"), name, more))
+        left, top, right, bottom = map(int, re.search(r"<title>([-\d ]+)</title>", dom).group(1).split())
+        self.assertEqual((left - right, top - bottom, min(left, top)), (0, 0, 0), "in the middle, and as large as the window has room for")
+
+    def test_present_puts_it_in_its_place_for_good(self):
+        for name, around in (("t9-on.html", "<script>let n = 0; const t = setInterval(() => { c.style.transform = 'translate(' + ++n + 'px,40px) scale(.5)'; if (n === 240) clearInterval(t); }, 8)</script><div id='c'>"),
+                             ("t9-back.html", "<div id='c' style='transform:translate(120px,90px)'><script>let n = 0; new MutationObserver(() => { if (++n < 80) c.style.transform = 'translate(' + n + 'px,90px)'; }).observe(c, {attributes: true})</script>")):
+            self.page(name, around + "<section class='page' style='width:450px;height:300px;%s'></section></div>"
+                      "<script>setTimeout(() => { const r = document.querySelector('section').getBoundingClientRect(); %s; }, 5000)</script>" % (self.BOX, self.PLACE))
+            with self.subTest(name):
+                self.presented(own_browser(self, "test-" + name[:-5]), name)
+
+    def test_present_leaves_the_pages_as_they_were(self):   # on to the second one, and back
+        self.page("t9-there-and-back.html", "<section class='page' style='width:450px'><i style='display:block;margin:50px 0;height:300px;%s'></i></section><section class='page' style='width:300px'><p style='margin:40px 0;height:150px'>Two</p></section>"
+                  "<script>const look = () => [...document.querySelectorAll('section, section > *')].slice(2).map(e => e.getAttribute('style')).join(), was = look(), go = n => postMessage({type: '__studio_present_go', index: n}, '*');"
+                  "setTimeout(go, 2000, 1); setTimeout(() => { window.then = look(); go(0); }, 3000);"
+                  "setTimeout(() => { const r = document.querySelector('section').getBoundingClientRect(); if (look() === was && window.then !== was) %s; }, 5000)</script>" % (self.BOX, self.PLACE))
+        self.presented(own_browser(self, "test-back"), "t9-there-and-back.html")
+
+    def test_present_does_not_wait_for_a_slow_change(self):
+        """What lies around the page may take its time to change. In the time that the browser makes up for a picture nothing does, so this one runs in real time:
+        a file that never comes keeps the page from having loaded, and the browser waits for that as long as it is told to."""
+        from unittest import mock
+        silent = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(silent.close)
+        self.page("t9-slow.html", "<style>*{transition:all 1s}</style><div style='transform:translate(120px,90px) scale(.5)'><section class='page' style='width:450px;height:300px;%s'></section></div>"
+                  "<img src='http://127.0.0.1:%d/a.png' style='display:none'><script>setTimeout(() => { const r = document.querySelector('section').getBoundingClientRect(); %s; }, 2500)</script>" % (self.BOX, silent.getsockname()[1], self.PLACE))
+        studio_render, real = own_browser(self, "test-slow"), subprocess.run
+        with mock.patch.object(studio_render.subprocess, "run", lambda args, **k: real(["--timeout=4000" if x.startswith("--virtual-time-budget") else x for x in args], **k)):
+            self.presented(studio_render, "t9-slow.html", "&now=1")
+
+
+class T9AnimationPictures(unittest.TestCase):
+    """An animation exported as PNG, PowerPoint or hand-off is its last picture, as its thumbnail is, and not its empty first moment. A page
+    shows its end when its address says ?picture=1 (anim-stage.js does), so every address that pictures a page must say so."""
+
+    PAGE = ("<!DOCTYPE html><title>Animation</title><body style='margin:0'><div data-om-exportable-video-with-duration-secs='2' style='width:320px;height:200px;background:#fff'>"
+            "<div id='mark' style='width:60px;height:40px;margin:10px;background:#2e7d32;opacity:0'></div>"
+            "<h1 id='words' style='margin:10px;font:24px Arial;opacity:0'>Last words</h1></div>"
+            "<script>if (/[?&]picture=/.test(location.search)) { mark.style.opacity = words.style.opacity = 1; }</script>")
+
+    def test_the_pictures_show_the_end(self):
+        page = S["projects"] / PROJECT / "t9-animation.html"
+        page.write_text(self.PAGE, encoding="utf-8")
+        self.addCleanup(page.unlink)
+        q = dict(project=PROJECT, path="t9-animation.html")
+
+        def inside(data, pattern):
+            z = zipfile.ZipFile(io.BytesIO(data))
+            return z.read(next(n for n in z.namelist() if re.search(pattern, n)))
+
+        editable = get_bytes("export/pptx", editable=1, **q)
+        shots = {"PNG export": inside(get_bytes("export/png", scale=1, **q), r"\.png$"),
+                 "PowerPoint": inside(get_bytes("export/pptx", **q), r"ppt/media/image1\.png$"),
+                 "editable PowerPoint": inside(editable, r"ppt/media/image1\.png$"),
+                 "hand-off": inside(get_bytes("export/handoff", **q), r"/screens/.*\.png$")}
+        for name, data in shots.items():
+            k = png_pixel(data, 0, 0)[0] // 320   # 1 or 2 pixels to a pixel of the page
+            self.assertEqual(png_pixel(data, 20 * k, 20 * k)[2], (46, 125, 50), name + ": the picture is of the animation's end")
+        slide = zipfile.ZipFile(io.BytesIO(editable)).read("ppt/slides/slide1.xml").decode("utf-8")
+        self.assertIn("<a:t>Last words</a:t>", slide, "the text boxes of the editable PowerPoint are read at that moment too")
+        self.assertEqual(png_pixel(get_bytes("export/element", css="#mark", w=60, h=40, **q), 40, 40)[2], (46, 125, 50), "and so is one element of it")
+
+
+class T9SecondTry(unittest.TestCase):
+    """When the browser makes no picture at its first try (some heavy pages stall its virtual time), render() pictures the page once more in
+    real time, a moment after it has loaded. host-shim.js put the page or the element alone only after the time it gives a page to
+    settle, so that try showed the wrong part of the page; &now=1 has it do that at once, also when a file of the page never comes."""
+
+    THREE = ("<!DOCTYPE html><title>Three</title><body style='margin:0'>"
+             "<section class='page' id='one' style='width:300px;height:200px;background:#d0021b'></section>"
+             "<section class='page' id='two' style='width:300px;height:200px;background:#2e7d32'></section>"
+             "<section class='page' id='three' style='width:300px;height:200px;background:#1f6fb2'></section>")
+
+    LATE = "<!DOCTYPE html><title>Late</title><body style='margin:0'><script>addEventListener('DOMContentLoaded', () => { document.body.innerHTML = `%s`; });</script>"
+
+    def test_the_second_try_shows_what_was_asked_for(self):
+        from unittest import mock
+        page = S["projects"] / PROJECT / "t9-three.html"
+        self.addCleanup(page.unlink)
+        silent = socket.create_server(("127.0.0.1", 0))   # takes a call and never answers
+        self.addCleanup(silent.close)
+        out = S["tmp"] / "second-try.png"
+        studio_render = own_browser(self, "test-second")
+        real_run, real_wait, tries = subprocess.run, studio_render._wait_for_picture, []
+
+        def browser(args, *a, **k):
+            if not any(str(x).startswith("--screenshot=") for x in args):
+                return real_run(args, *a, **k)
+            virtual = any(str(x).startswith("--virtual-time-budget") for x in args)
+            self.assertEqual("--run-all-compositor-stages-before-draw" in args, virtual, "all is drawn before the picture is taken: a part was missing now and then")
+            tries.append("virtual" if virtual else "real time")
+            if tries[-1] == "virtual":   # no picture at the first try
+                return subprocess.CompletedProcess(args, 1, "", "no picture")
+            return real_run(args, *a, **k)
+
+        with mock.patch.object(studio_render.subprocess, "run", browser), \
+                mock.patch.object(studio_render, "_wait_for_picture", lambda tmp, deadline: real_wait(tmp, min(deadline, time.monotonic() + 1.5))):
+            for what, query, text in (("the second page alone", "&only=1", self.THREE), ("the second page as an element", "&el=%23two", self.THREE),
+                                      ("the second page of a design that never has all its files", "&only=1", self.THREE + "<img src='http://127.0.0.1:%d/a.png'>" % silent.getsockname()[1]),
+                                      ("the second page of a design that a script makes", "&only=1", self.LATE % self.THREE.split("<body style='margin:0'>")[1])):
+                del tries[:]
+                page.write_text(text, encoding="utf-8")
+                studio_render.render({}, S["base"] + "/p/%s/t9-three.html?studio=1%s" % (PROJECT.replace(" ", "%20"), query), out, 300, 200, budget_ms=3000)
+                self.assertEqual(tries, ["virtual", "real time"])
+                self.assertEqual(png_pixel(out.read_bytes(), 10, 10), (300, 200, (46, 125, 50)), what)
+
+
+class T9TextOutOfThePicture(unittest.TestCase):
+    """The picture behind an editable PowerPoint slide has the slide's text taken out. host-shim.js took it out, and put the page alone, in two
+    waits of its own. When the page came first, everything around it was hidden, every element of it counted as hidden, and no text was
+    taken out: the slide held its text twice (8 pictures of 150 in a test on a busy PC). Both are one step now, text first. The page notes what
+    it sees after each step."""
+
+    PAGE = ("<!DOCTYPE html><title>Text</title><body style='margin:0'><section class='page' style='width:400px;height:300px;background:#fff'>"
+            "<h1 id='t' style='margin:0;font:bold 250px/1 Arial'>I</h1></section>"
+            "<script>if (/[?&]pptxbg=1/.test(location.search)) { var steps = [], html = document.documentElement, h1 = document.getElementById('t');"
+            " new MutationObserver(function () { steps.push([html.hasAttribute('data-studio-isolated'), h1.style.webkitTextFillColor === 'transparent']); })"
+            ".observe(html, {attributes: true, subtree: true});"
+            " setTimeout(function () { fetch('/api/storage', {method: 'POST', headers: {'X-Studio': '1'},"
+            " body: JSON.stringify({project: '%s', op: 'set', key: 'steps', value: steps})}); }, 3000); }</script>" % PROJECT)
+
+    def test_the_text_goes_in_the_step_that_puts_the_page_alone(self):
+        page = S["projects"] / PROJECT / "t9-text.html"
+        page.write_text(self.PAGE, encoding="utf-8")
+        self.addCleanup(page.unlink)
+        data = get_bytes("export/pptx", project=PROJECT, path="t9-text.html", editable=1)
+        self.addCleanup(post, "storage", {"project": PROJECT, "op": "remove", "key": "steps"})
+        steps = post("storage", {"project": PROJECT, "op": "get"})["data"].get("steps")
+        self.assertTrue(steps and steps[-1] == [True, True], steps)   # [the page is alone, its text is out]
+        self.assertTrue(all(alone == out for alone, out in steps), "text out and page alone in one step, not one after the other: %s" % steps)
+        picture = zipfile.ZipFile(io.BytesIO(data)).read("ppt/media/image1.png")
+        self.assertEqual(png_pixel(picture, 70, 240)[2], (255, 255, 255), "the letter is not in the picture behind its text box")
+
+
+class T9EditableSlides(unittest.TestCase):
+    """PowerPoint with editable text: each text box lies where the browser shows the text."""
+
+    def slides(self, body, **more):
+        page = S["projects"] / PROJECT / "t9-slide.html"
+        page.write_text("<!DOCTYPE html><title>Slide</title><body style='margin:0;font:20px/30px Arial'>" + body, encoding="utf-8")
+        self.addCleanup(page.unlink, missing_ok=True)
+        return zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="t9-slide.html", **more)))
+
+    def boxes(self, slides):
+        """The left and the top edge of each text box, in px (12,700 of PowerPoint's units)."""
+        shapes = re.findall(r"<p:sp>.*?</p:sp>", slides.read("ppt/slides/slide1.xml").decode("utf-8"), re.S)
+        return {"".join(re.findall(r"<a:t>([^<]*)</a:t>", s)): [int(v) / 12700 for v in re.search(r'<a:off x="(-?\d+)" y="(-?\d+)"', s).groups()] for s in shapes}
+
+    def test_a_design_without_pages_has_one(self):
+        """Its first 1,200 x 1,600 px, as in its picture. It was refused. The text is read in a window of that size: without the scroll bar, and
+        with what the window's own frame takes added. On a busy PC the browser gives its outer size as 0 for a while."""
+        body = ("<script>outerWidth = outerHeight = 0</script><style>#wide{display:none}@media(min-width:1200px){#wide{display:block}#turn{writing-mode:vertical-rl}}</style><b id='turn' style='position:absolute;left:300px;top:700px;font:bold 250px/300px Arial'>I</b>"
+                "<b id='wide' style='position:absolute;left:600px;top:200px;font:bold 250px/300px Arial'>I</b><h1 style='margin:0;font:60px/80px Arial'>Top</h1><p style='position:absolute;right:0;top:100px;width:200px;margin:0'>Right</p>"
+                "<p style='position:absolute;top:100vh;margin:-100px 0 0'>Foot</p><p style='margin:3000px 0 0'>Far below</p>"
+                "<img width='40' height='40' src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>")
+        slides = self.slides(body, editable=1)
+        self.assertIn('cx="15240000" cy="20320000"', slides.read("ppt/presentation.xml").decode("utf-8"))
+        boxes, want = self.boxes(slides), {"Top": [0, 0], "Right": [1000, 100], "Foot": [0, 1500], "I": [600, 200]}
+        self.assertEqual(sorted(boxes), sorted(want))
+        self.assertEqual(slides.read("ppt/slides/slide1.xml").count(b"<p:pic>"), 1, "the picture behind the text, and none from far below")
+        for text, at in want.items():
+            self.assertLess(max(abs(a - b) for a, b in zip(boxes[text], at)), 1.5, "%s: %s, not %s" % (text, boxes[text], at))
+        for x, y in ((37, 80), (1270, 640)):   # the T, and the I that shows from 1,200 px on: the window is a little narrower until the picture is taken
+            letter = [png_pixel(s.read("ppt/media/image1.png"), x, y) for s in (self.slides(body), slides)]
+            self.assertEqual(letter, [(2400, 3200, (0, 0, 0)), (2400, 3200, (255, 255, 255))], "the text is taken out of the picture behind the boxes")
+        self.assertEqual(png_pixel(slides.read("ppt/media/image1.png"), 900, 1470), (2400, 3200, (0, 0, 0)), "but not what has no box at that width: it is written downwards then")
+
+    def test_the_words_of_a_website(self):
+        """Links with margins ran together, words lay over the buttons and badges in their line, over a checkbox or a picture beside them, and what
+        a style adds was on no slide at all. A picture with round corners got square ones, one that was cut by its frame came whole, and words that fade in were read on their way."""
+        picture = "<img width='40' height='40' style='%s' src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>"
+        slides = self.slides("<style>p,input{margin:0} #q::before{content:'I';position:absolute;left:600px;top:200px;font:bold 250px/300px Arial;color:#d0021b} @keyframes in{from{opacity:0;transform:translateX(200px)}}</style>"
+                             "<section class='page' style='position:relative;width:900px;height:800px'><nav style='position:absolute;left:600px;top:0'><a style='margin-left:24px'>One</a><a style='margin-left:24px'>Two</a><a style='margin-left:24px'>Three</a></nav>"
+                             "<p>Press <button style='width:89px;height:24px;border:0;padding:0'></button> first</p><p><i style='display:inline-block;width:50px'></i> <b style='font-size:12px'>A small</b> <b style='font-size:12px'>label</b></p>"
+                             "<label style='display:block;width:150px'><input type='checkbox' style='width:28px;height:13px'> Keep me signed in on this PC</label>"
+                             "<div style='width:400px'><i style='float:left;width:200px;height:90px'></i><p>Words beside a picture, on two lines</p></div>"
+                             "<p id='q' style='clear:both'>Quote</p><p style='position:absolute;left:600px;top:60px;animation:in 3s both'>Faded</p>"
+                             "<p style='text-transform:capitalize'>the miller's old-time mill</p><p style='text-transform:lowercase'>LOUD</p><p>10&nbsp;&nbsp;km</p>"
+                             "<p style='-webkit-text-stroke:2px #000;color:#fff'>Outlined</p><p style='writing-mode:vertical-rl;height:90px'>Down</p>"
+                             "<p style='background:linear-gradient(red,blue);-webkit-background-clip:text;color:transparent'>Gradient</p>" + picture % "" + picture % "border-radius:9px"
+                             + "<div style='position:absolute;left:800px;top:100px;width:30px;height:40px;overflow:hidden'>" + picture % "" + "</div>"
+                             "<p style='position:absolute;left:0;top:600px;width:300px'><span style='position:relative;left:50px'>Words that are moved in as one, on two lines</span></p></section>", editable=1)
+        half = self.slides("<section class='page' style='width:900px;height:800px'><div style='transform:scale(.5);transform-origin:0 0'><p style='font:40px/60px Arial'>Half</p></div><p>Whole</p></section>", editable=1)
+        self.assertEqual(re.findall(rb'<a:rPr[^>]* sz="(\d+)"', half.read("ppt/slides/slide1.xml")), [b"2000", b"2000"], "type in a part of the page that is zoomed is as large as it is drawn")
+        boxes, free = self.boxes(slides), "\xa0"   # 5.56 px wide in this type
+        links, press = "One" + free * 4 + "Two" + free * 5 + "Three", "Press " + free * 16 + " first"
+        self.assertEqual(sorted(boxes), sorted([links, press, "A small label", free * 6 + "Keep me signed in on this PC", "Words beside a picture, on two lines", "Words that are moved in as one, on two lines", "Quote", "Faded",
+                                                "The Miller's Old-Time Mill", "loud", "10" + free * 2 + "km"]))
+        for text, left in ((links, 624), (press, 0), ("A small label", 55.6), (free * 6 + "Keep me signed in on this PC", 0), ("Words beside a picture, on two lines", 200), ("Words that are moved in as one, on two lines", 50), ("Faded", 600)):
+            self.assertLess(abs(boxes[text][0] - left), 1.5, "%s: %s, not %s" % (text, boxes[text], left))
+        self.assertEqual(png_pixel(slides.read("ppt/media/image1.png"), 1270, 640), (1800, 1600, (208, 2, 27)), "what the style adds stays in the picture behind the boxes")
+        self.assertEqual(slides.read("ppt/slides/slide1.xml").count(b"<p:pic>"), 2, "that picture, and the one that is neither round nor cut")
+        self.assertEqual(slides.read("ppt/slides/slide1.xml").count(b'wrap="square"'), 3, "a larger blank between small words makes no second line")
+
+    def test_what_a_website_hides_adds_or_draws_itself(self):
+        """The answer to a closed question and a label for screen readers got a text box, and what a field shows was on no slide. Words that a script
+        adds after a second or two were missing. A struck price lost its line, a check mark became a dot, a paragraph ran over the picture it flows around."""
+        words = "Words that flow around a picture and go on below it, on three or more lines of the page in all"
+        slides = self.slides("<style>p,h2,ul{margin:0} h2{font:20px/30px Arial} @keyframes away{to{opacity:0}} .m li::marker{content:'\\2713  '} i{display:block} input::placeholder{color:#d0021b}</style><section class='page' style='position:relative;width:900px;height:1200px'>"
+                             "<details><summary>Question</summary><p>Answer</p></details><div style='max-height:0;overflow:hidden'><p>Folded</p><p style='position:absolute;left:300px;top:60px'>Not cut</p></div><div style='visibility:hidden'><p>Unseen</p><p style='visibility:visible'>Seen</p></div><label style='position:absolute;width:1px;height:1px;overflow:hidden'>For readers</label>"
+                             "<div>Name <input value='I' style='position:absolute;left:600px;top:200px;width:200px;height:300px;border:0;padding:0;background:none;font:bold 250px/300px Arial;color:#2e7d32'> <input placeholder='I' style='position:absolute;left:100px;top:900px;width:200px;height:300px;border:0;padding:0;background:none;font:bold 250px/300px Arial'></div>"
+                             "<p id='late'></p><script>setTimeout(() => { document.getElementById('late').textContent = 'Added later'; }, 2500)</script><p style='animation:away linear both;animation-timeline:scroll()'>Fades on scrolling</p>"
+                             "<p>Now 89 <s>110</s></p><h2>Build <span style='background:linear-gradient(red,red);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>faster</span></h2>"
+                             "<div>Regards,<i>Sam</i>Joiner</div><p dir='rtl'>\u05e9\u05dc\u05d5\u05dd</p><ul class='m'><li>Checked<i>twice</i>and more</li></ul><p style='font-size:30px;line-height:40px'>1,284<small style='font-size:14px;margin-left:4px'>sent</small></p>"
+                             "<div style='width:400px'><i style='float:right;width:200px;height:90px;margin-left:10px'></i><p>Beside it on two lines of words</p></div>"
+                             "<div align='center' style='clear:both;width:400px'><i style='float:left;width:180px;height:90px;margin-right:20px'></i><p>Centered beside it on two lines</p></div>"
+                             "<div style='clear:both;width:400px'><i style='float:left;width:200px;height:40px'></i><p>" + words + "</p></div>"
+                             "<div style='width:200px;height:90px;padding:30px;border-radius:16px;overflow:hidden'><img width='40' height='40' src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'></div></section>", editable=1)
+        xml = slides.read("ppt/slides/slide1.xml").decode("utf-8")
+        self.assertEqual(sorted(self.boxes(slides)), sorted(["Question", "Name", "Added later", "Fades on scrolling", "Now 89 110", "Build faster", "Regards,", "Sam", "Joiner", "\u05e9\u05dc\u05d5\u05dd", "Checked", "twice", "and more", "Not cut", "Seen", "Centered beside it on two lines",
+                                                             "1,284\xa0sent", "Beside it on two lines of words"]))
+        fields = [png_pixel(slides.read("ppt/media/image1.png"), x, y) for x, y in ((1270, 640), (270, 2040))]
+        self.assertEqual(fields, [(1800, 2400, (46, 125, 50)), (1800, 2400, (208, 2, 27))], "what a field shows stays in the picture, and so does its hint")
+        runs = {t: a for a, t in re.findall(r"<a:r><a:rPr(.*?)</a:rPr><a:t>([^<]*)</a:t>", xml)}
+        self.assertEqual([t for t, a in runs.items() if 'strike="sngStrike"' in a], ["110"])
+        self.assertEqual([t for t, a in runs.items() if '<a:alpha val="0"/>' in a], ["faster"], "it shows its gradient in the picture")
+        self.assertEqual(re.findall(r'<a:pPr algn="(\w+)"[^>]*rtl="1"', xml), ["r"])
+        self.assertEqual(re.findall(r'<a:buChar char="([^"]*)"', xml), ["&#%d;" % ord(c) for c in "\u25b8\u2713"])
+        beside = next(s for s in re.findall(r"<p:sp>.*?</p:sp>", xml, re.S) if "Beside it" in s)
+        self.assertIn('<a:ext cx="%d"' % (190 * 12700), beside, "as wide as what the picture leaves, less its margin")
+        beside = next(s for s in re.findall(r"<p:sp>.*?</p:sp>", xml, re.S) if "Centered beside" in s)
+        self.assertIn('<a:off x="%d"' % (200 * 12700), beside)
+        self.assertIn('<a:pPr algn="ctr"', beside)
+        self.assertEqual(xml.count("<p:pic>"), 2, "the one behind the boxes, and one that its round card does not cut")
+
+    def test_a_label_in_the_middle_of_its_button(self):
+        """Its box was set at the top of the button when the label is less than about half a line further down."""
+        boxes = self.boxes(self.slides("<section class='page' style='width:600px;height:400px'><a style='display:flex;align-items:center;height:40px'>Flex</a>"
+                                       "<button style='display:block;height:50px;margin:0;border:0;padding:0;font:20px/30px Arial'>Button</button>"
+                                       "<a style='display:grid;align-items:end;height:38px'>Grid</a>"
+                                       "<table style='border-spacing:0'><tr><td style='height:48px;padding:0'>Cell</td></tr></table></section>", editable=1))
+        for text, top in (("Flex", 5), ("Button", 50), ("Grid", 98), ("Cell", 137)):
+            self.assertLess(abs(boxes[text][1] - top), 1.5, "%s: %s, not %s" % (text, boxes[text][1], top))
+
+
+class T9AppScreens(unittest.TestCase):
+    """The cards of an app screen are part of the screen, not pages of their own (the PNG export of one real screen gave 28 pictures). An
+    article counts as a page when it is named as a screen, has a paper or screen size, is as big as a page or was given its width and height
+    in px; boards, posts, labels, business cards and tickets stay."""
+
+    def test_cards_are_part_of_their_screen(self):
+        folder = S["projects"] / PROJECT
+        cards = "".join("<article style='min-height:120px;background:#fff;border:1px solid #ccc'>Card %d</article>" % i for i in range(1, 9))
+        (folder / "t9-screen.html").write_text("<!DOCTYPE html><title>Screen</title><body style='margin:0;font:15px Arial'><header style='height:64px'>App<b style='float:right;width:20px;height:20px;background:#d0021b'></b></header>"
+                                               "<main><section><h2>Today</h2><div style='display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding:16px'>%s</div></section></main>" % cards,
+                                               encoding="utf-8")
+        (folder / "t9-boards.html").write_text("<!DOCTYPE html><title>Boards</title><body style='margin:0'>"
+                                               "<article data-screen-label='Post' style='width:300px;height:200px;background:#fff'>A named screen</article>"
+                                               "<article style='width:800px;height:600px;background:#fff'>A board</article>"
+                                               "<article style='width:180px;height:288px;background:#fff'>A label</article>", encoding="utf-8")
+        (folder / "t9-cards.html").write_text("<!DOCTYPE html><title>Cards</title><style>article{width:3.5in;background:#eee} .front{height:2in} .back{aspect-ratio:7/4}</style><h1>Cards</h1>"
+                                              "<article class='front'>A business card</article><article class='back'>Its back</article><article class='back'>Another</article><article class='back'>And another</article>", encoding="utf-8")
+        (folder / "t9-tickets.html").write_text("<!DOCTYPE html><title>Tickets</title><style>article{width:640px;min-height:260px;background:#eee}</style><h1>Tickets</h1><article>One</article><article>Two</article><article>Three</article><article>Four</article>", encoding="utf-8")
+        (folder / "t9-email.html").write_text("<!DOCTYPE html><title>Email</title><article style='max-width:480px;background:#eee'>Hello<br>Goodbye<br><br><br><br><br></article>", encoding="utf-8")
+        (folder / "t9-named.html").write_text("<!DOCTYPE html><title>Named</title><style>div{width:200px} article{min-height:120px}</style><div>" + "<article>Card</article>" * 4 + "<article data-screen-label='A'>A</article><article data-screen-label='B'>B</article></div>", encoding="utf-8")
+        (folder / "t9-notes.html").write_text("<!DOCTYPE html><title>Notes</title><style>article{width:200px;height:auto}</style><section class='page' style='width:612px;height:792px'>The page</section>" + "<article>A note<br>beside<br>the page<br>and one<br>more line<br>and more</article>" * 3, encoding="utf-8")
+        (folder / "t9-letters.html").write_text("<!DOCTYPE html><title>Letters</title><style>article{width:8.5in}</style><body>" + "<article>Dear guest,<br><br>Welcome.<br><br>The house<br><br></article>\n" * 2 + "<script>let words = 0</script><div id='__studio_layer'>The studio's own</div>", encoding="utf-8")
+        (folder / "t9-phones.html").write_text("<!DOCTYPE html><title>Phones</title><style>article{flex:0 0 360px;height:640px}</style><h1>Flow</h1><div style='display:flex'>" + "<article>Screen</article>" * 3 + "</div>", encoding="utf-8")
+        (folder / "t9-sheet.html").write_text("<!DOCTYPE html><title>Sheet</title><body style='margin:0'><main>%s</main><div class='bottom-sheet' style='position:fixed;left:0;right:0;bottom:0;height:260px'></div>"
+                                              "<div style='width:360px;height:504px'>A window of the app</div><div style='width:250px;height:150px;box-shadow:0 0 9px #000'>A message</div>" % cards, encoding="utf-8")
+        (folder / "t9-menu.html").write_text("<!DOCTYPE html><title>Menu</title><body style='margin:0'><div class='menu-page' style='width:500px'>%s</div>" % cards, encoding="utf-8")
+        (folder / "t9-post.html").write_text("<!DOCTYPE html><title>Post</title><style>article{width:640px}article article{width:auto;min-height:100px}</style><h1>A blog</h1><article>A post<article>Its first comment</article><article>Its second</article></article>", encoding="utf-8")
+        (folder / "t9-labelled.html").write_text("<!DOCTYPE html><title>Labelled</title><style>article{width:300px}</style><h1 style='position:absolute;width:1px;height:1px;overflow:hidden'>For screen readers</h1><a style='position:absolute;left:-999px'>To the words</a>"
+                                                 "<p style='opacity:0'>Not yet</p><svg width='9' height='9'><title>Logo</title></svg>" + "<article>Plan<br>one<br>two<br>three<br>four<br>five<br>six</article>" * 3, encoding="utf-8")
+        for name in ("t9-post.html", "t9-labelled.html", "t9-screen.html", "t9-boards.html", "t9-cards.html", "t9-tickets.html", "t9-email.html", "t9-named.html", "t9-notes.html", "t9-phones.html", "t9-letters.html", "t9-sheet.html", "t9-menu.html"):
+            self.addCleanup((folder / name).unlink)
+        self.assertEqual([(p["w"], p["h"]) for p in get("measure", project=PROJECT, path="t9-tickets.html")["measure"]["pages"]], [(640, 260)] * 4, "a least height is one too")
+        self.assertEqual([p["w"] for p in get("measure", project=PROJECT, path="t9-email.html")["measure"]["pages"]], [480], "one that is all there is needs neither")
+        self.assertEqual([(p["w"], p["h"]) for p in get("measure", project=PROJECT, path="t9-named.html")["measure"]["pages"]], [(200, 120)] * 2, "the named ones stay among cards")
+        self.assertEqual([(p["w"], p["h"]) for p in get("measure", project=PROJECT, path="t9-notes.html")["measure"]["pages"]], [(612, 792)], "notes beside a page are none, and nor are three cards with a width")
+        self.assertEqual(len(get("measure", project=PROJECT, path="t9-phones.html")["measure"]["pages"]), 3, "phone screens in a row")
+        self.assertEqual([p["w"] for p in get("measure", project=PROJECT, path="t9-letters.html")["measure"]["pages"]], [816] * 2, "letters of a few lines")
+        self.assertEqual([p["w"] for p in get("measure", project=PROJECT, path="t9-post.html")["measure"]["pages"]], [640], "a post with its comments")
+        self.assertEqual([p["w"] for p in get("measure", project=PROJECT, path="t9-labelled.html")["measure"]["pages"]], [300] * 3, "what nobody sees is not written beside them")
+        self.assertEqual(get("measure", project=PROJECT, path="t9-sheet.html")["measure"]["pages"], [], "what lies beside the cards of a screen is not the screen")
+        self.assertEqual([p["w"] for p in get("measure", project=PROJECT, path="t9-menu.html")["measure"]["pages"]], [500], "what holds them all, and is named a page, is")
+        self.assertEqual(len(get("measure", project=PROJECT, path="t9-boards.html")["measure"]["pages"]), 3, "pages made of articles stay pages")
+        self.assertEqual([(p["w"], p["h"]) for p in get("measure", project=PROJECT, path="t9-cards.html")["measure"]["pages"]], [(336, 192)] * 4, "small ones too, when they were given their size")
+        self.assertEqual(get("measure", project=PROJECT, path="t9-screen.html")["measure"]["pages"], [], "8 cards are not 8 pages")
+        z = zipfile.ZipFile(io.BytesIO(get_bytes("export/png", project=PROJECT, path="t9-screen.html", scale=1)))
+        self.assertEqual(len(z.namelist()), 1, "one picture for the screen")
+        self.assertEqual([png_pixel(z.read(z.namelist()[0]), x, 9) for x in (1190, 1170)], [(1200, 1600, (208, 2, 27)), (1200, 1600, (255, 255, 255))], "laid out as wide as the picture is")
+
+
+class T9OneFile(unittest.TestCase):
+    """The single-file export looks as the page does. A browser opens both, the export where none of the page's files are in reach, and a script
+    in them writes down how each paragraph came out."""
+    SHEETS = {
+        "late.css": "#a { color: rgb(1, 2, 3) }",
+        "base.css": "#b { border: 2px solid; font-weight: 700 }", "theme.css": "#b { color: red; border: 9px solid; padding-left: 7px }",
+        "layers.css": "@import url(base.css);\n@import url(theme.css) layer(theme);\n#b { color: rgb(1, 2, 3) }",
+        "two.css": "#c { color: rgb(1, 2, 3) }", "twice.css": "@import url(two.css) print; @import url(two.css) screen;",
+        "one.css": "#d { color: rgb(1, 2, 3); padding-left: 2px }", "web.css": "@import url(one.css);\n@import url('data:text/css,%23d{padding-left:11px}');\n#d { border: 1px solid }",
+        "tokens.css": ":root { --c: rgb(1, 2, 3) }", "off.css": "@import url(tokens.css);\n#e { color: red }", "main.css": "@import url(tokens.css);\n#e { color: var(--c) }",
+        "css/site.css": "@import 'in/deep.css';\n#f { background: url(../dot.png) }", "css/in/deep.css": "#f { color: rgb(1, 2, 3) }",
+        "again.css": "@import 'tokens.css'; @import 'dark.css'; @import 'button.css';", "dark.css": ":root { --c: red }", "button.css": "@import 'tokens.css'; #h { color: var(--c) }",
+        "waits.js": "document.getElementById('i').style.color = 'rgb(1, 2, 3)';",
+        "print.css": "#g { color: red }", "wide.css": "#g { padding-left: 5px }", "narrow.css": "#g { padding-left: 50px }"}
+    PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>One file</title>
+<link rel="stylesheet" href="late.css" media="print" onload="this.media='all'"><link rel="stylesheet" href="layers.css"><link rel="stylesheet" href="twice.css"><link rel="stylesheet" href="web.css">
+<link rel="stylesheet" href="off.css" disabled><link rel="stylesheet" href="main.css"><style>@import url(css/site.css);</style>
+<link rel="stylesheet" href="print.css" media="print"><link rel="stylesheet" href="wide.css" media="(width > 300px)"><link rel="stylesheet" href="narrow.css" media="(max-width: 300px)">
+<link rel="stylesheet" href="again.css"><script defer src="waits.js"></script>
+</head><body><p id="a">a</p><p id="b">b</p><p id="c">c</p><p id="d">d</p><p id="e">e</p><p id="f">f</p><p id="g">g</p><p id="h">h</p><p id="i">i</p>
+<script>addEventListener('load', () => setTimeout(() => { for (const p of document.querySelectorAll('p')) { const c = getComputedStyle(p);
+p.title = [c.color, c.borderTopWidth, c.paddingLeft, c.fontWeight, c.backgroundImage === 'none' ? '' : 'picture'].join(' '); } }, 300));</script></body></html>"""
+
+    def test_a_browser_sees_the_same(self):
+        studio_render = own_browser(self, "test-one")
+        folder = S["projects"] / PROJECT / "one-file"
+        self.addCleanup(shutil.rmtree, folder, True)
+        for name, text in dict(self.SHEETS, **{"page.html": self.PAGE}).items():
+            (folder / "page" / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / "page" / name).write_text(text, encoding="utf-8")
+        shutil.copyfile(ROOT / "app" / "studio.png", folder / "page" / "dot.png")
+        (folder / "alone.html").write_bytes(get_bytes("export/standalone", project=PROJECT, path="one-file/page/page.html"))
+
+        def seen(rel):
+            dom = studio_render.dump_dom({}, "%s/p/%s/one-file/%s" % (S["base"], PROJECT.replace(" ", "%20"), rel))
+            return dict(re.findall(r'<p id="(\w)"[^>]* title="([^"]*)"', dom))
+        page = seen("page/page.html")
+        self.assertEqual(page, {"a": "rgb(1, 2, 3) 0px 0px 400 ", "b": "rgb(1, 2, 3) 2px 7px 700 ", "c": "rgb(1, 2, 3) 0px 0px 400 ", "d": "rgb(1, 2, 3) 1px 11px 400 ",
+                                "e": "rgb(1, 2, 3) 0px 0px 400 ", "f": "rgb(1, 2, 3) 0px 0px 400 picture", "g": "rgb(0, 0, 0) 0px 5px 400 ",
+                                "h": "rgb(1, 2, 3) 0px 0px 400 ", "i": "rgb(1, 2, 3) 0px 0px 400 "})
+        self.assertEqual(seen("alone.html"), page)
+
+
+class T9ProjectMoved(unittest.TestCase):
+    """A project renamed or deleted while one of its pages is being pictured: the folder the picture was to go in is gone, and nothing will
+    be written there. render() waited its whole time for the file, twice, holding one of the two picture slots (up to two minutes)."""
+
+    def test_nothing_waits_for_a_folder_that_is_gone(self):
+        from unittest import mock
+        studio_render = own_browser(self, "test-moved")
+        folder = Path(tempfile.mkdtemp(prefix="design-studio-moved-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "thumbs").mkdir()
+        real_run, started = subprocess.run, []
+
+        def browser(args, *a, **k):
+            if not any(str(x).startswith("--screenshot=") for x in args):
+                return real_run(args, *a, **k)
+            started.append(args)
+            shutil.rmtree(folder / "thumbs", ignore_errors=True)   # the project is renamed while the browser works
+            return subprocess.CompletedProcess(args, 1, "", "Failed to write file")
+
+        with mock.patch.object(studio_render, "find_browser", lambda settings: "a browser that is not run"), mock.patch.object(studio_render.subprocess, "run", browser):
+            began = time.monotonic()
+            with self.assertRaises(RuntimeError) as why:
+                studio_render.render({}, "http://127.0.0.1:1/p/x/y.html?studio=1", folder / "thumbs" / "p.png", 300, 200, timeout=12)
+        self.assertLess(time.monotonic() - began, 20, "it waited for a picture that cannot come")   # 1 to 2 seconds here; twice the 12 without the cure
+        self.assertEqual(len(started), 1, "and tried a second time")
+        self.assertIn("folder is gone", str(why.exception))
+
+
+class T9WatercolorKit(unittest.TestCase):
+    """The Watercolor kind's kit has to run: two of its lines had a two-word key without quotes, so the file never loaded, the sheet had no
+    size, and the kind's pictures, PDF and PowerPoint were blank."""
+
+    def test_the_sheet_is_a_page(self):
+        page = post("designs/new", {"project": PROJECT, "name": "Paint test", "kind": "watercolor"})["path"]
+        for name in (page, "watercolor-kit.js"):
+            self.addCleanup((S["projects"] / PROJECT / name).unlink)
+        sheets = get("measure", project=PROJECT, path=page)["measure"]["pages"]
+        self.assertEqual([(p["w"], p["h"]) for p in sheets], [(900, 1200)], "the painting's sheet")
+
+
+class T9Files(unittest.TestCase):
+    """A page that is not saved as UTF-8, through the studio's server: shown, saved, changed by the owner's own model; a renamed page."""
+    PAGE = ('<!doctype html>\n<html><head>\n<meta charset="windows-1252">\n<title>Café</title>\n</head>\n<body>\n<h1>Crème brûlée — 5 €</h1>\n'
+            '</body>\n</html>\n').encode("cp1252")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.llm = FakeLLM()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.llm.httpd.shutdown()
+
+    def setUp(self):
+        self.folder = S["projects"] / PROJECT
+        (self.folder / "enc.html").write_bytes(self.PAGE)
+        self.addCleanup(lambda: [shutil.rmtree(self.folder / ".studio" / "history" / "enc.html", ignore_errors=True), (self.folder / "enc.html").unlink()])
+
+    def raw(self, path):
+        with urlopen(S["base"] + "/p/" + PROJECT.replace(" ", "%20") + "/" + path, timeout=60) as r:
+            return r.headers["Content-Type"], r.read()
+
+    def test_it_is_shown_with_its_letters(self):
+        kind, body = self.raw("enc.html")   # as a window of its own, or a frame, gets it
+        self.assertEqual((kind, body), ("text/html; charset=windows-1252", self.PAGE))
+        kind, body = self.raw("enc.html?studio=1")   # as the editor shows it
+        self.assertEqual(kind, "text/html; charset=utf-8")
+        self.assertIn("<h1>Crème brûlée — 5 €</h1>", body.decode("utf-8"))
+        self.assertIn("/app/host-shim.js", body.decode("utf-8"))
+        self.assertEqual(get("file", project=PROJECT, path="enc.html")["content"], self.PAGE.decode("cp1252"))
+        (self.folder / "enc.css").write_bytes('p::after { content: "é" }'.encode("cp1252"))
+        (self.folder / "enc16.html").write_bytes(b"\xff\xfe" + "<p>é</p>".encode("utf-16-le"))
+        self.addCleanup(lambda: [(self.folder / n).unlink() for n in ("enc.css", "enc16.html")])
+        self.assertEqual(self.raw("enc.css")[0], "text/css; charset=windows-1252")
+        self.assertEqual(self.raw("enc16.html")[0], "text/html; charset=utf-8", "a byte order mark says it, whatever the header says")
+        self.assertEqual(self.raw("enc16.html")[1], b"\xff\xfe" + "<p>é</p>".encode("utf-16-le"))
+        for page, start in (("<?xml version='1.0'?>\n<!-- a -- b --><!DOCTYPE html>\n<title>x</title>", "<?xml version='1.0'?>\n<!-- a -- b --><!DOCTYPE html>"),
+                            ("<!doctype html><!-- <head> --><script>let a = '<head>'</script>", "<!doctype html>"), ("<!-- x -->\n<!DOCTYPE html><html lang='en'>\n<HEAD id='h'><title>x</title>", "<!-- x -->\n<!DOCTYPE html><html lang='en'>\n<HEAD id='h'>"), ("<!DOCTYPE html><html><head><title>x</title>", "<!DOCTYPE html><html><head>"), ("<!-- a -->" * 40 + "<p>x</p>", "")):
+            (self.folder / "enc16.html").write_text(page, encoding="utf-8")
+            self.assertTrue(self.raw("enc16.html?studio=1")[1].decode("utf-8").startswith(start + "<script data-studio-injected"), "the studio's script does not come before the doctype")
+        out = get_bytes("export/standalone", project=PROJECT, path="enc.html").decode("utf-8")   # the one file it makes is UTF-8, and says so
+        self.assertIn("<h1>Crème brûlée — 5 €</h1>", out)
+        self.assertIn('<meta charset="utf-8">', out)
+
+    def test_it_is_saved_in_its_own_encoding(self):
+        text = get("file", project=PROJECT, path="enc.html")["content"]
+        post("file", {"project": PROJECT, "path": "enc.html", "content": text.replace("</body>", "<!-- edited -->\n</body>"), "label": "Edit"})
+        self.assertEqual((self.folder / "enc.html").read_bytes(), self.PAGE.replace(b"</body>", b"<!-- edited -->\n</body>"))
+        r = post("file", {"project": PROJECT, "path": "enc.html", "content": text.replace("</body>", "<p>✓</p>\n</body>"), "label": "Edit"})
+        self.assertIn('which has no place for "✓"', r["notice"])
+        self.assertEqual((self.folder / "enc.html").read_bytes().decode("utf-8"), self.PAGE.decode("cp1252").replace("windows-1252", "utf-8").replace("</body>", "<p>✓</p>\n</body>"))
+        post("undo", {"project": PROJECT, "path": "enc.html"})
+        post("undo", {"project": PROJECT, "path": "enc.html"})
+        self.assertEqual((self.folder / "enc.html").read_bytes(), self.PAGE)
+
+    def test_the_owners_own_model_changes_it_and_undo_gives_it_back(self):
+        post("settings", {"own_llm": {"kind": "openai", "url": self.llm.url, "model": "local-test", "name": "Local Test", "tools": True, "images": True, "max_steps": 40},
+                          "engine": "own-llm"})
+        self.addCleanup(post, "settings", {"engine": "queue", "own_llm": {"url": ""}})
+        self.assertTrue(get("engine", fresh="1")["own-llm"]["available"])
+        j, req = run_job({"project": PROJECT, "path": "enc.html", "instruction": "Mark the page, local model"})
+        self.assertEqual(j["state"], "done", j)
+        now = (self.folder / "enc.html").read_bytes().decode("cp1252")   # still windows-1252: this would fail on a letter that is not
+        self.assertEqual(re.sub(r"<!-- made-by:[^>]*-->\n", "", now, count=1), self.PAGE.decode("cp1252").replace("</body>", "<!-- local model edit -->\n</body>"))
+        self.assertIn('<!-- made-by: engine="local-llm" model="local-test"', now)
+        self.assertNotIn("UTF-8", req["result"], "nothing was lost, so nothing is said of it")
+        post("undo", {"project": PROJECT, "path": "enc.html"})
+        self.assertEqual((self.folder / "enc.html").read_bytes(), self.PAGE)
+
+    def test_a_renamed_page_keeps_its_comments_and_its_review(self):
+        (self.folder / "old.html").write_text("<h1>x</h1>", encoding="utf-8")
+        self.addCleanup(lambda: [post("comments/change", {"project": PROJECT, "gone": ["c1"]}), post("reviews", {"project": PROJECT, "path": "new.html", "status": ""}),
+                                 (self.folder / "new.html").unlink()])
+        post("comments/change", {"project": PROJECT, "put": [{"id": "c1", "file": "old.html", "text": "Bigger"}]})
+        self.assertEqual(status_of(lambda: post("comments", {"project": PROJECT, "comments": []})), 409, "a window from before the update sends its whole list: it would undo what others wrote")
+        post("reviews", {"project": PROJECT, "path": "old.html", "status": "approved"})
+        asked = self.folder / ".studio" / "requests" / "20260101-000000-abcdef.json"
+        asked.parent.mkdir(parents=True, exist_ok=True)
+        asked.write_text(json.dumps({"id": "20260101-000000-abcdef", "created": 1, "status": "done", "path": "old.html", "instruction": "x", "chat": "c"}), encoding="utf-8")
+        self.addCleanup(asked.unlink)
+        post("rename", {"project": PROJECT, "path": "old.html", "newPath": "new.html"})
+        self.assertEqual([r["path"] for r in get("requests", project=PROJECT)["requests"] if r["id"] == "20260101-000000-abcdef"], ["new.html"], "what the chat's message opens")
+        self.assertEqual([c["file"] for c in get("comments", project=PROJECT)["comments"]], ["new.html"])
+        saved = post("comments/change", {"project": PROJECT, "put": [{"id": "c1", "file": "old.html", "text": "Much bigger"}], "gone": []})["comments"]   # from a window that was open before
+        self.assertEqual([(c["file"], c["text"]) for c in saved], [("new.html", "Much bigger")])
+        saved = post("comments/change", {"project": PROJECT, "put": [{"id": "c1", "elText": "cut in an emoji \ud83d", "text": "\U0001f600"}]})["comments"]   # as the editor cuts a long text
+        self.assertEqual([(c["elText"], c["text"]) for c in saved], [("cut in an emoji ?", "\U0001f600")])
+        self.assertEqual(list(get("reviews", project=PROJECT)["reviews"]), ["new.html"])
+
+    def test_the_editor_sends_a_studio_from_before_an_update_nothing_it_would_misread(self):
+        """The files of an update can be there while the studio from before it still runs, and that one serves the new editor. Up to v0.1.2 a
+        studio wrote whatever list came to /api/comments, and an empty one when none came with it. An address it does not know it refuses."""
+        editor = (ROOT / "app" / "studio.js").read_text(encoding="utf-8")
+        self.assertNotRegex(editor, r"""api\(\s*['"`]comments['"`]\s*,""")
+        self.assertIn("api('comments/change', {", editor)
+        self.assertEqual(status_of(lambda: post("comments/no-such", {"project": PROJECT})), 404)
 
 
 if __name__ == "__main__":

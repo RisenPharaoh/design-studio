@@ -30,13 +30,32 @@
     };
     const r = await fetch('/api/' + path, opt);
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+    if (!r.ok) {
+      const older = /^unknown API /.test(j.error);   // the files here are an update's, the studio that runs is the one from before
+      const e = new Error(older ? 'Nothing was saved: the studio was updated while it was running. Press Quit, start it again, then do it once more.' : j.error || ('HTTP ' + r.status));
+      e.status = r.status; throw e;
+    }
+    if (j && j.notice) toast(j.notice, false, 12000);   // what the studio did about a letter the file's encoding has no place for
     return j;
   }
-  function toast(msg, err) {
+  // A file to save. On the PC it comes through a hidden frame: when the studio answers with an error and no file, the editor stays as it is
+  // and says so. The frame stays too, because taking it away would stop a file that is still being made.
+  function download(address) {
+    if (!/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) { location.href = address; return; }   // a phone
+    const f = el('iframe', { hidden: true });
+    f.onload = () => {   // a file sets off no load
+      let said = '';
+      try { const t = f.contentDocument.body.textContent; said = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)).error; } catch (e) { /* no answer at all */ }
+      toast(said || 'Nothing was exported: the studio does not answer. Is it still running?', true);
+      f.remove();
+    };
+    f.src = address;
+    document.body.append(f);
+  }
+  function toast(msg, err, ms) {
     const t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg });
     $('#toasts').append(t);
-    setTimeout(() => t.remove(), err ? 7000 : 3200);
+    setTimeout(() => t.remove(), ms || (err ? 7000 : 3200));
   }
   function ago(t) {
     const s = Math.max(0, (Date.now() / 1000) - t);
@@ -1022,7 +1041,7 @@
     sec.render(panel);
   }
   const stRow = (label, control, hint) => el('label', { class: 'st-field' }, el('span', { class: 'st-flabel', text: label }), control, hint ? el('span', { class: 'st-hint', text: hint }) : null);
-  const stState = (st, words) => el('span', { class: 'st-state ' + (st.available ? 'ok' : st.state === 'loading' ? 'wait' : 'no'), text: words || (st.available ? 'Ready' : 'Not ready') });
+  const stState = (st, words) => el('span', { class: 'st-state ' + (st.available ? (st.old ? 'wait' : 'ok') : st.state === 'loading' ? 'wait' : 'no'), text: words || (st.available ? (st.old ? 'Too old' : 'Ready') : 'Not ready') });
   const copyCode = text => el('span', { class: 'st-code' }, el('code', { text }), el('button', { class: 'link', text: 'Copy', onclick: e => { e.preventDefault(); navigator.clipboard.writeText(text); toast('Copied'); } }));
   async function saveSettings(change, msg) {
     try { S.settings = await api('settings', change); if (msg) toast(msg); return true; } catch (e) { toast(e.message, true); return false; }
@@ -1055,7 +1074,7 @@
         class: (setting === k ? 'on' : '') + (setting === 'auto' && E.chosen === k ? ' auto' : ''),
         title: setting === k ? 'In use' : 'Use ' + ENGINE_NAMES[k] + ' for Design Studio',
         onclick: () => { if (setting !== k) pickEngine(k, box); } },
-        el('span', { class: 'st-dot ' + (E[k] && E[k].available ? 'ok' : E[k] && E[k].state === 'loading' ? 'wait' : 'no') }), ENGINE_NAMES[k])));
+        el('span', { class: 'st-dot ' + (E[k] && E[k].available ? (E[k].old ? 'wait' : 'ok') : E[k] && E[k].state === 'loading' ? 'wait' : 'no') }), ENGINE_NAMES[k])));
     const other = el('select', { 'aria-label': 'Other ways to reach an AI', onchange: () => { if (other.value) pickEngine(other.value, box); } },
       el('option', { value: '', text: 'Other ways…' }),
       el('option', { value: 'auto', text: 'Automatic (the first of Claude Code, the API and the queue that is ready)' }),
@@ -1242,7 +1261,7 @@
     api('projects/meta', { project, viewed: true }).catch(() => {});   // the home page's Last viewed
     const [t, c, meta] = await Promise.all([api('tree?' + qs({ project })), api('comments?' + qs({ project })),
       api('projectmeta?' + qs({ project })).catch(() => ({ sections: {} }))]);
-    S.files = t.files; S.filesOrigin = t.origin || ''; S.comments = c.comments || []; S.meta = meta;
+    S.files = t.files; S.filesOrigin = t.origin || ''; S.comments = []; gotComments(c.comments || []); S.meta = meta;
     S.attach = []; S.reqSeen = {};
     await loadReviews();
     renderTree(); renderSystem(); refreshRequests();
@@ -1252,6 +1271,11 @@
   async function reloadTree() {
     const [t, meta] = await Promise.all([api('tree?' + qs({ project: S.project })), api('projectmeta?' + qs({ project: S.project })).catch(() => S.meta)]);
     S.files = t.files; S.filesOrigin = t.origin || ''; S.meta = meta; renderTree(); renderPages(); if (!S.path) renderOverview();
+  }
+  // A renamed page's comments, review status and chat messages are moved on the server: take them from there
+  async function reloadPageNotes() {
+    try { gotComments((await api('comments?' + qs({ project: S.project }))).comments || []); await loadReviews(); } catch (e) { /* the lists stay as they are */ }
+    refreshRequests();
   }
   function renderCrumbs() {
     const c = $('#crumbs'); c.innerHTML = '';
@@ -1333,7 +1357,7 @@
       el('button', { text: 'Duplicate', onclick: async () => { m.remove(); try { const x = await api('duplicate', { project: S.project, path }); await reloadTree(); go(S.project, x.path); toast('Duplicated as ' + x.path); } catch (e) { toast(e.message, true); } } }),
       el('button', { text: 'Rename…', onclick: async () => {
         m.remove(); const v = await askText('Rename', path, 'Rename'); if (!v || v === path) return;
-        try { const x = await api('rename', { project: S.project, path, newPath: v }); await reloadTree(); if (S.path === path) go(S.project, x.path); } catch (e) { toast(e.message, true); }
+        try { const x = await api('rename', { project: S.project, path, newPath: v }); await reloadPageNotes(); await reloadTree(); if (S.path === path) go(S.project, x.path); } catch (e) { toast(e.message, true); }
       } }),
       el('button', { class: 'danger', text: 'Delete', onclick: async () => {
         m.remove(); if (!(await askConfirm('Delete', 'Move ' + path + ' to the project\'s trash (.studio/trash)?', 'Delete'))) return;
@@ -2275,8 +2299,32 @@ html.__studio_text *{cursor:text!important}
     await saveComments();
     renderPins(); renderComments(); setRightTab('comments');
   };
+  let commentSaves = 0;
+  const sentParts = new Map();   // a comment's id: the parts of it that went out since the last answer that counted
+  // The comments as the server has them now. One that is here already stays the same object: buttons on the page hold on to it.
+  function gotComments(list) {
+    const mine = new Map(S.comments.map(c => [c.id, c]));
+    S.comments = list.map(c => Object.assign(mine.get(c.id) || {}, c));
+    S.savedComments = new Map(S.comments.map(c => [c.id, JSON.stringify(c)]));
+    sentParts.clear();
+  }
+  // Only what changed here is sent, and of a comment that was there already only the parts that did. Another window of the project may
+  // have added a comment, replied to one, resolved one or renamed a page since. A part that is on its way goes again with the next save,
+  // also when it is back to what it was: Resolve, then Reopen before the answer came.
   async function saveComments() {
-    try { await api('comments', { project: S.project, comments: S.comments }); } catch (e) { toast(e.message, true); }
+    const project = S.project, was = S.savedComments, nth = ++commentSaves, put = [];
+    for (const c of S.comments) {
+      const old = was.has(c.id) ? JSON.parse(was.get(c.id)) : null;
+      const on = sentParts.get(c.id) || new Set();
+      const part = old ? Object.fromEntries(Object.entries(c).filter(([k, v]) => on.has(k) || JSON.stringify(v) !== JSON.stringify(old[k]))) : c;
+      if (!old || Object.keys(part).length) { put.push({ ...part, id: c.id }); Object.keys(part).forEach(k => on.add(k)); sentParts.set(c.id, on); }
+    }
+    const gone = [...was.keys()].filter(id => !S.comments.some(c => c.id === id));
+    try {
+      const r = await api('comments/change', { project, put, gone });
+      if (S.project === project && nth === commentSaves) gotComments(r.comments);   // when another save has begun since, its answer counts
+      return true;
+    } catch (e) { toast(e.message, true); }
   }
   function renderPins() {
     const l = layerOf(); if (!l) return;
@@ -2598,7 +2646,7 @@ html.__studio_text *{cursor:text!important}
     const page = S.ctx.page && S.path && isHtml(S.path) ? S.path : '';
     const selection = page && S.ctx.sel && S.sel && S.sel.isConnected ? selectionPayload(S.sel) : null;
     const comments = page && S.ctx.comments ? curComments().filter(c => !c.resolved).map(c => ({
-      text: c.text + ((c.replies || []).length ? '\n' + c.replies.map(rp => '  Reply: ' + rp.text).join('\n') : ''), tag: c.tag, elText: c.elText })) : [];
+      id: c.id, text: c.text + ((c.replies || []).length ? '\n' + c.replies.map(rp => '  Reply: ' + rp.text).join('\n') : ''), tag: c.tag, elText: c.elText })) : [];
     $('#askSend').disabled = true;
     try {
       if (page && S.source != null) await refreshSource();
@@ -2739,11 +2787,13 @@ html.__studio_text *{cursor:text!important}
         if (foot.childNodes.length) reply.append(foot);
         reply.append(pics);
         // Comments this message carried: one click marks them resolved
-        const sent = (r.status === 'done' && r.path) ? (r.comments || []).map(c => c.text) : [];
-        const stillOpen = S.comments.filter(c => c.file === r.path && !c.resolved && sent.includes(c.text));
+        const sent = (r.status === 'done' && r.path) ? r.comments || [] : [];   // one from before v0.1.3 has no id: its words say which it was, without the replies under them (sendAsk)
+        const stillOpen = S.comments.filter(c => c.file === r.path && !c.resolved && sent.some(m => m.id ? m.id === c.id : m.text.split('\n  Reply: ')[0] === c.text));
         if (stillOpen.length) {
           reply.append(el('button', { class: 'link small', text: 'Mark the ' + stillOpen.length + ' comment' + (stillOpen.length === 1 ? '' : 's') + ' it addressed as resolved', onclick: async () => {
-            stillOpen.forEach(c => { c.resolved = true; }); await saveComments(); renderPins(); renderChatLog(); toast('Comments resolved');
+            stillOpen.forEach(c => { c.resolved = true; });
+            if (await saveComments()) toast('Comments resolved');
+            renderPins(); renderChatLog();
           } }));
         }
       }
@@ -2954,7 +3004,9 @@ html.__studio_text *{cursor:text!important}
     pane.append(el('div', { class: 'cm-head' },
       el('span', { class: 'small muted nowrap', text: open.length + ' open · ' + (list.length - open.length) + ' resolved' }), el('div', { class: 'spacer' }),
       el('button', { text: 'Resolve all', disabled: !open.length, title: 'Mark every open comment on this page resolved', onclick: async () => {
-        open.forEach(c => { c.resolved = true; }); await saveComments(); renderPins(); renderComments(); toast(open.length + ' comment' + (open.length === 1 ? '' : 's') + ' resolved');
+        open.forEach(c => { c.resolved = true; });
+        if (await saveComments()) toast(open.length + ' comment' + (open.length === 1 ? '' : 's') + ' resolved');
+        renderPins(); renderComments();
       } }),
       el('button', { class: open.length ? 'primary' : '', text: 'Send to Claude', title: 'Send the open comments on this page to Claude', disabled: !open.length, onclick: () => {
         openChat('Address the open comments on this page.', { comments: true, replace: false });
@@ -2969,6 +3021,7 @@ html.__studio_text *{cursor:text!important}
           const inp = el('input', { type: 'text', class: 'reply-in', placeholder: 'Reply…' });
           const send = async () => {
             const t = inp.value.trim(); if (!t) return;
+            inp.value = '';   // a second press while this one is on its way finds nothing to send
             (c.replies = c.replies || []).push({ text: t, created: Date.now() / 1000 });
             await saveComments(); renderComments();
           };
@@ -3630,9 +3683,9 @@ html.__studio_text *{cursor:text!important}
   $$('#exportMenu button').forEach(b => b.onclick = () => {
     $('#exportMenu').hidden = true;
     const k = b.dataset.export;
-    if (k === 'standalone') location.href = '/api/export/standalone?' + qs({ project: S.project, path: S.path });
-    else if (k === 'zip') location.href = '/api/export/zip?' + qs({ project: S.project });
-    else if (k === 'pptx') { toast('Making the slides: each page is rendered, about two seconds a page…'); location.href = '/api/export/pptx?' + qs({ project: S.project, path: S.path }); }
+    if (k === 'standalone') download('/api/export/standalone?' + qs({ project: S.project, path: S.path }));
+    else if (k === 'zip') download('/api/export/zip?' + qs({ project: S.project }));
+    else if (k === 'pptx') { toast('Making the slides: each page is rendered, about two seconds a page…'); download('/api/export/pptx?' + qs({ project: S.project, path: S.path })); }
     else if (k === 'pptx-edit') {
       let fonts = 'brand';
       const opt = (v, title, note) => el('label', { class: 'vx-opt' },
@@ -3646,21 +3699,23 @@ html.__studio_text *{cursor:text!important}
           el('button', { class: 'primary', text: 'Export', onclick: () => {
             modalClose();
             toast('Making the editable slides: each page is read and rendered, a few seconds a page…');
-            location.href = '/api/export/pptx?' + qs({ project: S.project, path: S.path, editable: 1, fonts });
+            download('/api/export/pptx?' + qs({ project: S.project, path: S.path, editable: 1, fonts }));
           } }))));
     }
     else if (k === 'png') openPngExport();
     else if (k === 'video') openVideoExport();
-    else if (k === 'pdf') { toast('Making the PDF from the page\'s own print styles…'); location.href = '/api/export/pdf?' + qs({ project: S.project, path: S.path }); }
-    else if (k === 'handoff') { toast('Making the handoff package: the page, its assets, a picture of each page and HANDOFF.md…'); location.href = '/api/export/handoff?' + qs({ project: S.project, path: S.path }); }
+    else if (k === 'pdf') { toast('Making the PDF from the page\'s own print styles…'); download('/api/export/pdf?' + qs({ project: S.project, path: S.path })); }
+    else if (k === 'handoff') { toast('Making the handoff package: the page, its assets, a picture of each page and HANDOFF.md…'); download('/api/export/handoff?' + qs({ project: S.project, path: S.path })); }
     else if (k === 'element') {
       if (!S.sel || !S.sel.isConnected) { setMode('select'); toast('Select an element on the page (Select mode is on), then choose this again.'); return; }
-      const r = S.sel.getBoundingClientRect();
-      const name = (S.sel.getAttribute('data-screen-label') || S.sel.getAttribute('data-label') || norm(S.sel.textContent || '').slice(0, 40) || describe(S.sel));
-      toast('Making a PNG of <' + describe(S.sel) + '>, twice its size…');
-      // its layout size (offsetWidth ignores the scaling a deck or a zoom applies on screen)
-      const w = S.sel.offsetWidth || r.width, h = S.sel.offsetHeight || r.height;
-      location.href = '/api/export/element?' + qs({ project: S.project, path: S.path, css: cssPath(S.sel), w: Math.ceil(w), h: Math.ceil(h), name });
+      let pick = S.sel;
+      while (pick.ownerSVGElement) pick = pick.ownerSVGElement;   // a line of an icon has no picture of its own: the icon has
+      // forty letters of its text at most, and never half an emoji: an address with one in it can't be made
+      const name = (pick.getAttribute('data-screen-label') || pick.getAttribute('data-label') || [...norm(pick.textContent || '')].slice(0, 40).join('') || describe(pick));
+      toast('Making a PNG of <' + describe(pick) + '>, twice its size…');
+      // its own size, whatever the zoom of the deck or canvas it lies on, and the width of the window that gave it that size
+      const page = frame.contentWindow, { w, h, own } = page.__studioOwn(pick);
+      download('/api/export/element?' + qs({ project: S.project, path: S.path, css: cssPath(pick), w: Math.ceil(w), h: Math.ceil(h), own, window: page.innerWidth, name }));
     }
     else if (k === 'tab') window.open(pageUrl(S.project, S.path), '_blank');
     else if (k === 'print') $('#printBtn').click();
@@ -4274,7 +4329,7 @@ html.__studio_text *{cursor:text!important}
         el('button', { class: 'primary', text: 'Export', onclick: () => {
           modalClose();
           toast('Making the pictures at ' + scale + '×: about two seconds a page…');
-          location.href = '/api/export/png?' + qs({ project: S.project, path: S.path, scale });
+          download('/api/export/png?' + qs({ project: S.project, path: S.path, scale }));
         } }))));
   }
 
@@ -4482,7 +4537,8 @@ html.__studio_text *{cursor:text!important}
       if (e.source !== ifr.contentWindow || !e.data) return;
       if (e.data.type === '__studio_present_at') {
         cur = e.data.index; total = e.data.total;
-        hud.textContent = (KB.kind === 'deck' ? 'Slide ' : 'Page ') + (cur + 1) + ' of ' + total + ' · arrows to move · Esc to stop';
+        // a design without pages (an app's screen, a website) is shown as it is
+        hud.textContent = total ? (KB.kind === 'deck' ? 'Slide ' : 'Page ') + (cur + 1) + ' of ' + total + ' · arrows to move · Esc to stop' : 'Esc to stop';
         chan.postMessage({ at: cur, total });
       }
       else if (e.data.type === '__studio_present_end') end();

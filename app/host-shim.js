@@ -96,13 +96,48 @@
   var PAPER_PX = ['612x792', '792x612', '816x1056', '1056x816', '360x504', '504x360', '288x432', '432x288', '180x288', '288x180',
     '288x792', '660x840', '1920x1080', '1280x720', '1080x1080', '1080x1350', '1080x1920', '900x1200'];
   function studioPages() {
-    var big = function (e) { var r = e.getBoundingClientRect(); return r.width >= 100 && r.height >= 100; };   // small cards count (a 2.5 x 4 in label is 180 x 288)
+    // its own size, whatever the zoom of the canvas it lies on
+    var size = function (e) { var r = e.getBoundingClientRect(); return { w: wide(e) || Math.round(r.width), h: high(e) || Math.round(r.height) }; };
+    var big = function (e) { var s = size(e); return s.w >= 100 && s.h >= 100; };   // small cards count (a 2.5 x 4 in label is 180 x 288)
     var outermost = function (all) { return all.filter(function (e) { return !all.some(function (o) { return o !== e && o.contains(e); }); }); };
     var find = function (sel) {
       return Array.prototype.slice.call(document.querySelectorAll(sel)).filter(function (e) { return big(e) && !e.closest('#__studio_layer'); });
     };
     var all = find('[data-dc-page], doc-page section.page, doc-page > section, section.page, deck-stage > section:not([data-deck-skip]), phone-frame, browser-window, watercolor-painting, [data-om-exportable-video-with-duration-secs], article, .slide, .page');
-    if (!all.length) all = find('[class$="-page"], [class*="-page "], [class$="-sheet"], [class*="-sheet "]');   // e.g. <div class="flyer-page">
+    // An article that nothing else marks as a page is also what the cards of an app screen are made of, and cards are part of their
+    // screen. One that is all there is counts as the page, whatever articles are in it (a post with its comments). Of several, one looks
+    // like a page when it is named as a screen, has a paper or screen size, is as big as a page, or was given both a width and a height
+    // (or a least height) in px, as a business card, a ticket or a phone's screen is (a card on a screen takes its size from its column
+    // and its text). A width is enough when nothing is written outside of the articles, no heading and no menu. When most of such
+    // articles that are not inside another page are none of these, they are cards, and only the named ones count.
+    var loose = all.filter(function (e) { return e.tagName === 'ARTICLE' && !e.matches('[data-dc-page], [data-om-exportable-video-with-duration-secs], .slide, .page'); });
+    var apart = loose.filter(function (e) { return !all.some(function (o) { return o !== e && o.contains(e); }); });
+    var written;
+    var beside = function () {   // looked up once: it goes through all the text. What nobody sees (a label for screen readers, a closed dialog) is not written
+      if (written !== undefined) return written;
+      for (var words = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), t; !written && (t = words.nextNode());) {
+        var by = t.parentElement;
+        if (!/\S/.test(t.data) || by.closest('article, #__studio_layer')) continue;
+        var r = by.getBoundingClientRect();
+        written = r.width > 2 && r.height > 2 && r.right + window.scrollX > 2 && r.bottom + window.scrollY > 2 && !hidden(by);
+      }
+      return (written = !!written);
+    };
+    var measured = function (e) {
+      var css = e.computedStyleMap ? e.computedStyleMap() : null, px = function (k) { var v = css && css.get(k); return !!v && v.unit === 'px' && v.value > 0; };
+      var w = px('width') || px('flex-basis'), h = px('height');
+      return w && (h || px('min-height') || !beside()) || (w || h) && String(css.get('aspect-ratio')) !== 'auto';
+    };
+    var pageLike = function (e) {
+      var s = size(e);
+      return e.hasAttribute('data-screen-label') || PAPER_PX.indexOf(s.w + 'x' + s.h) >= 0 || (Math.min(s.w, s.h) >= 300 && s.w * s.h >= 250000) || measured(e);
+    };
+    var lone = apart.length === 1 && all.every(function (e) { return loose.indexOf(e) >= 0; });
+    var cards = !lone && apart.filter(function (e) { return !pageLike(e); }).length * 2 > apart.length ? loose.filter(function (e) { return !e.hasAttribute('data-screen-label'); }) : [];
+    all = all.filter(function (e) { return cards.indexOf(e) < 0; });
+    // What is a page by its name or its size alone, below, has the cards in it if there are any: one beside them (a "bottom-sheet") is not the screen
+    var whole = function (e) { return !cards.length || cards.some(function (c) { return e.contains(c); }); };
+    if (!all.length) all = find('[class$="-page"], [class*="-page "], [class$="-sheet"], [class*="-sheet "]').filter(whole);   // e.g. <div class="flyer-page">
     if (all.length) return outermost(all);
     // a flowing document (doc-page with no page sections): its sheet, drawn inside the component
     var dps = Array.prototype.slice.call(document.querySelectorAll('doc-page')).map(function (dp) {
@@ -111,16 +146,15 @@
     if (dps.length) return dps;
     // boxes exactly a paper size (a Letter sign written as a plain div)
     var sized = Array.prototype.slice.call(document.body.querySelectorAll('div, section, main, figure')).filter(function (e) {
-      if (e.closest('#__studio_layer')) return false;
-      var r = e.getBoundingClientRect();
-      return PAPER_PX.indexOf(Math.round(r.width) + 'x' + Math.round(r.height)) >= 0;
+      var s = size(e);
+      return PAPER_PX.indexOf(s.w + 'x' + s.h) >= 0 && !e.closest('#__studio_layer') && whole(e);
     });
     if (sized.length) return outermost(sized);
     // No page markup (social tiles, cards laid out side by side): fixed-size artboards, i.e. boxes whose own
     // style gives a width and a height in px and a shadow, as Claude Design laid out several formats on one canvas.
     all = Array.prototype.slice.call(document.querySelectorAll('[style*="height"][style*="width"][style*="box-shadow"]')).filter(function (e) {
       var st = e.style;
-      return /px$/.test(st.width) && /px$/.test(st.height) && big(e);
+      return /px$/.test(st.width) && /px$/.test(st.height) && big(e) && whole(e);
     });
     return outermost(all);
   }
@@ -190,6 +224,14 @@
     } catch (e) { /* the DOM dump may still carry it */ }
   }
   function whenSettled(fn) {
+    // ?now=1 (the real-time try of a picture, studio_render.render): the browser takes the picture a moment after the page has
+    // loaded, or when its time is up, so there is no time to let the page settle first. A file that never comes keeps the page
+    // from ever having loaded: so once when the page itself is there, and once more when all of it is
+    if (params.get('now') === '1') {
+      if (document.readyState !== 'loading') fn(); else document.addEventListener('DOMContentLoaded', function () { fn(); });
+      if (document.readyState !== 'complete') window.addEventListener('load', function () { fn(); });
+      return;
+    }
     var t0 = Date.now();
     (function wait() {
       var root = document.getElementById('dc-root');
@@ -274,28 +316,69 @@
   }
   function effOpacity(el, page) { var o = 1; for (var n = el; n && n !== page.parentElement; n = n.parentElement) o *= parseFloat(getComputedStyle(n).opacity) || 0; return o; }
   function hidden(el) {
-    for (var n = el; n && n.nodeType === 1; n = n.parentElement) { var cs = getComputedStyle(n); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return true; }
+    if (getComputedStyle(el).visibility !== 'visible') return true;   // handed down from what is around it, unless it says otherwise itself
+    for (var n = el; n && n.nodeType === 1; n = n.parentElement) { var cs = getComputedStyle(n); if (cs.display === 'none' || parseFloat(cs.opacity) === 0) return true; }
     return false;
   }
   function straight(el, page) {   // no rotation or skew between the element and its page
     for (var n = el; n && n !== page; n = n.parentElement) { var t = getComputedStyle(n).transform; if (t && t !== 'none') { var m = t.match(/matrix\(([^)]+)\)/); if (!m) return false; var v = m[1].split(',').map(parseFloat); if (Math.abs(v[1]) > 1e-3 || Math.abs(v[2]) > 1e-3) return false; } }
     return true;
   }
+  // A picture that PowerPoint shows as the page does. One that round corners cut, its own or those of a card, or a card's edge, stays in the slide's picture
+  function plain(el, page) {
+    var at = el.getBoundingClientRect();
+    for (var n = el; n && n !== page; n = n.parentElement) {
+      var cs = getComputedStyle(n), b = n.getBoundingClientRect();
+      if (cs.clipPath !== 'none' || cs.filter !== 'none') return false;
+      if (n !== el && cs.overflowX === 'visible') continue;
+      if (at.left < b.left - 1 || at.top < b.top - 1 || at.right > b.right + 1 || at.bottom > b.bottom + 1) return false;
+      var round = Math.max.apply(null, [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].map(function (v) { return parseFloat(v) * (/%/.test(v) ? b.width / 100 : 1); }));
+      round = Math.min(round, b.width / 2, b.height / 2);
+      if (Math.min(at.left - b.left, b.right - at.right) < round && Math.min(at.top - b.top, b.bottom - at.bottom) < round) return false;
+    }
+    return true;
+  }
+  // Whether words can be seen: a box around them can cut them away, as it does with the answer to a closed question or a label for screen readers
+  function seen(el, page, box) {
+    for (var n = el, out = false; n && n !== page; n = n.parentElement) {
+      var cs = getComputedStyle(n);
+      if (cs.overflowX !== 'visible' && !(out && cs.position === 'static')) {
+        var b = n.getBoundingClientRect();
+        box = { left: Math.max(box.left, b.left), top: Math.max(box.top, b.top), right: Math.min(box.right, b.right), bottom: Math.min(box.bottom, b.bottom) };
+      }
+      out = /absolute|fixed/.test(cs.position) || (out && cs.position === 'static');   // it is not cut by what it does not lie in
+    }
+    return box.right - box.left > 2 && box.bottom - box.top > 2;
+  }
+  function lined(n, el, how) { for (; n; n = n.parentElement) { if (getComputedStyle(n).textDecorationLine.indexOf(how) >= 0) return true; if (n === el) break; } return false; }
+  // How wide a blank is in the type of an element
+  var ruler = document.createElement('canvas').getContext('2d');
+  function blank(cs) { ruler.font = [cs.fontStyle, cs.fontWeight, cs.fontSize, cs.fontFamily].join(' '); return ruler.measureText('\u00a0').width + (parseFloat(cs.letterSpacing) || 0); }
+  function sameLine(a, b) { return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2; }
+  // Words that fade or slide in are read, and taken out of the picture, where they end up. An effect that goes by scrolling stays as it is
+  function ended() { document.getAnimations().forEach(function (a) { try { if (a.timeline === document.timeline) a.finish(); } catch (e) { /* one without an end */ } }); }
+  var LATE = 7500;   // ms: the words of a slide are read this long after the page began, so that what a script adds meanwhile is there. The picture comes at 8,000
+  // The slides: the pages. A design without pages has one, its top (?whole=<width>,<height>), as in its picture
+  var whole = (params.get('whole') || '').split(',').map(Number);
+  function slides() { var pages = studioPages(); return pages.length || !(whole[1] > 0) ? pages : [document.body]; }
   function pptxPlan(page) {
     swapFonts(page);
-    var pr = page.getBoundingClientRect(), texts = [], images = [], textEls = [], imgEls = [];
-    var all = page.querySelectorAll('*');
+    var at = page.getBoundingClientRect(), texts = [], images = [], textEls = [], imgEls = [];
+    var pr = page === document.body ? { left: 0, top: 0, right: whole[0], bottom: whole[1], width: whole[0], height: whole[1] } : at;
+    var zoom = drawn(page, at);   // the slide is as large as the page is drawn, and so is its type
+    var all = page.querySelectorAll('*'), floats = Array.prototype.filter.call(all, function (e) { return getComputedStyle(e).cssFloat !== 'none' && !hidden(e); });
     Array.prototype.forEach.call(all, function (el) {
-      if (el.closest('svg') || el.closest('#__studio_layer') || hidden(el)) return;
+      if (el.closest('svg') || el.closest('#__studio_layer') || hidden(el) || !el.checkVisibility()) return;
       var tag = el.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE') return;
       var cs = getComputedStyle(el);
       if (tag === 'IMG') {
         var r = el.getBoundingClientRect();
         if (r.width < 2 || r.height < 2 || !straight(el, page)) return;
+        if (r.right < pr.left || r.left > pr.right || r.bottom < pr.top || r.top > pr.bottom) return;
         var src = el.currentSrc || el.src || '';
         var okType = (src.indexOf(location.origin + '/p/') === 0 && /\.(png|jpe?g|gif)(\?|#|$)/i.test(src)) || /^data:image\/(png|jpe?g|gif)[;,]/i.test(src);
-        if (!okType) return;   // PowerPoint's own image types only; anything else stays in the slide's picture
+        if (!okType || !plain(el, page)) return;   // PowerPoint's own image types only; anything else stays in the slide's picture
         // only when nothing is painted over it
         var top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         if (top && top !== el && !el.contains(top) && !(top.textContent || '').trim()) return;
@@ -305,102 +388,163 @@
         return;
       }
       if (!isBlockish(cs)) return;
-      // the block's own inline content: its text nodes and the inline elements inside it (blocks inside are separate)
-      var runs = [], textNodes = [];
-      (function walk(node, style) {
+      // the block's own words: its text nodes and the inline elements inside it. A block among them is read for itself, and what comes
+      // after it begins a text box of its own
+      var parts = [[]], nodes = [];
+      (function walk(node) {
         Array.prototype.forEach.call(node.childNodes, function (c) {
-          if (c.nodeType === 3) {
-            if (!c.data.length) return;
-            runs.push({ text: c.data, el: style }); textNodes.push(c);
-          } else if (c.nodeType === 1) {
-            if (c.tagName === 'BR') { runs.push({ br: true }); return; }
-            if (c.tagName === 'SCRIPT' || c.tagName === 'STYLE' || c.closest('svg')) return;
-            var ccs = getComputedStyle(c);
-            if (ccs.display === 'none') return;
-            if (isBlockish(ccs)) return;
-            walk(c, c);
-          }
+          var part = parts[parts.length - 1];
+          if (c.nodeType === 3) { if (c.data.length) { part.push({ text: c.data, el: node, node: c }); nodes.push(c); } return; }
+          if (c.nodeType !== 1 || c.tagName === 'SCRIPT' || c.tagName === 'STYLE' || c.closest('svg')) return;
+          if (c.tagName === 'BR') { part.push({ br: true }); return; }
+          var ccs = getComputedStyle(c);
+          if (ccs.display === 'none') return;
+          if (!isBlockish(ccs)) walk(c);
+          else if (!/^inline/.test(ccs.display) && ccs.cssFloat === 'none' && !/absolute|fixed/.test(ccs.position)) parts.push([]);
         });
-      })(el, el);
-      if (!textNodes.some(function (t) { return t.data.trim(); })) return;
+      })(el);
+      var words = nodes.filter(function (t) { return t.data.trim(); }).map(function (t) { return getComputedStyle(t.parentElement); });
+      if (!words.length) return;
+      // written downwards, with an outline, or filled with a gradient: it stays in the slide's picture
+      if (cs.writingMode !== 'horizontal-tb' || words.some(function (s) { return parseFloat(s.webkitTextStrokeWidth) > 0; }) || words.every(function (s) { return s.backgroundClip === 'text'; })) return;
       if (!straight(el, page)) return;
-      var range = document.createRange(), x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, lines = {};
-      textNodes.forEach(function (t) {
-        range.selectNodeContents(t);
-        Array.prototype.forEach.call(range.getClientRects(), function (q) {
-          if (q.width < 0.5) return;
-          x0 = Math.min(x0, q.left); y0 = Math.min(y0, q.top); x1 = Math.max(x1, q.right); y1 = Math.max(y1, q.bottom); lines[Math.round(q.top)] = 1;
+      var er = el.getBoundingClientRect(), size = drawn(el, er);
+      if (Math.abs(size - 1) < 0.03) size = zoom;   // else a part of the page that is itself zoomed
+      var px = function (v) { return (parseFloat(v) || 0) * size; };
+      var fsz = px(cs.fontSize), lh = cs.lineHeight === 'normal' ? fsz * 1.2 : px(cs.lineHeight), rtl = cs.direction === 'rtl';
+      var align = { center: 'ctr', justify: 'just', left: 'l', right: 'r', start: rtl ? 'r' : 'l', end: rtl ? 'l' : 'r' }[cs.textAlign.replace('-webkit-', '')] || 'l';
+      var mine = [], stays = false;
+      parts.forEach(function (runs) {
+        var range = document.createRange(), x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, tops = [], first = null, last = null;
+        runs.forEach(function (ru) {
+          if (ru.br) { last = null; return; }
+          if (!first && !ru.text.trim()) return;   // blanks before the first word: they are left out
+          range.selectNodeContents(ru.node);
+          if (!first) { range.setStart(ru.node, ru.text.search(/[^ \t\r\n\f]/)); ru.text = ru.text.replace(/^[ \t\r\n\f]+/, ''); }
+          var qs = Array.prototype.filter.call(range.getClientRects(), function (q) { return q.width >= 0.5; });
+          qs.forEach(function (q) {
+            x0 = Math.min(x0, q.left); y0 = Math.min(y0, q.top); x1 = Math.max(x1, q.right); y1 = Math.max(y1, q.bottom);
+            if (ru.text.trim() && tops.indexOf(Math.round(q.top)) < 0) tops.push(Math.round(q.top));
+          });
+          if (!qs.length) return;
+          if (last && sameLine(last, qs[0])) ru.gap = qs[0].left - last.right;   // the margins of a link, or a button among the words
+          first = first || { run: ru, left: qs[0].left }; last = qs[qs.length - 1];
         });
+        if (!isFinite(x0) || x1 < pr.left || x0 > pr.right || y1 < pr.top || y0 > pr.bottom) return;
+        if (!seen(el, page, { left: x0, top: y0, right: x1, bottom: y1 })) return;
+        var cl = er.left + px(cs.paddingLeft) + px(cs.borderLeftWidth), cr = er.right - px(cs.paddingRight) - px(cs.borderRightWidth);
+        var single = tops.length <= 1;
+        var kind = cs.display === 'list-item' && !mine.length ? cs.listStyleType : 'none', sign = '';
+        if (kind !== 'none') {   // the mark of a list: a number, or a sign that the style names
+          var told = getComputedStyle(el, '::marker'), said = /^"\s*([^"\s]{1,2})\s*"$/.exec(told.content) || /^"\s*([^"\s]{1,2})\s*"$/.exec(kind);
+          sign = said ? said[1] : { circle: '◦', square: '▪', 'disclosure-closed': '▸', 'disclosure-open': '▾' }[kind] || '•';
+          kind = told.content === 'none' ? 'none' : kind === 'decimal' && !said ? 'decimal' : 'disc';
+        }
+        var bullet = kind === 'none' ? null : kind;
+        if (!single) floats.forEach(function (f) {   // a picture that the words flow around
+          var b = f.getBoundingClientRect(), fs = getComputedStyle(f);
+          if (f === el || f.contains(el) || b.right <= cl || b.left >= cr || b.bottom <= y0 + 1 || b.top >= y1 - 1) return;
+          if (b.top > Math.min.apply(null, tops) + lh / 2 || b.bottom + px(fs.marginBottom) < Math.max.apply(null, tops) + 2) stays = true;   // and go on above or below it
+          else if (fs.cssFloat === 'right') cr = Math.min(cr, b.left - px(fs.marginLeft)); else cl = Math.max(cl, b.right + px(fs.marginRight));
+        });
+        // After a checkbox, or with an indent, only the first line starts further in
+        if (!single && /l|just/.test(align) && !bullet && !rtl) { cl = Math.max(cl, x0); first.run.gap = first.left - cl; }
+        var bx = single ? x0 : cl, bw = single ? (x1 - x0) : (cr - cl);
+        if (single) { var slack = Math.max(6, bw * 0.06); if (align === 'ctr') { bx -= slack / 2; } else if (align === 'r') { bx -= slack; } bw += slack; }
+        var num = 0;
+        if (bullet === 'decimal') { num = parseInt((el.parentElement && el.parentElement.getAttribute('start')) || '1', 10) || 1; for (var sib = el.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.tagName === 'LI') num++; }
+        // what is left free in a line becomes blanks, in the smaller type of the two. A link's line does not reach into them
+        var free = 0;
+        runs = Array.prototype.concat.apply([], runs.map(function (ru) {
+          if (!(ru.gap > 0)) { if (ru.br) free = 0; return [ru]; }
+          var as = !lined(ru.el, el, 'line') && parseFloat(getComputedStyle(ru.el).fontSize) < parseFloat(cs.fontSize) ? ru.el : el, room = Math.max(1, blank(getComputedStyle(as)) * size);
+          free += ru.gap;
+          var n = Math.min(200, Math.max(0, Math.round(free / room)));
+          free -= n * room;
+          return n ? [{ text: '\u00a0'.repeat(n), el: as }, ru] : [ru];
+        }));
+        var items = runs.map(function (ru) {
+          if (ru.br) return { br: true };
+          var s = getComputedStyle(ru.el), text = /pre/.test(s.whiteSpace) ? ru.text : ru.text.replace(/[ \t\r\n\f]+/g, ' ');   // a no-break space stays
+          if (s.textTransform === 'lowercase') text = text.toLowerCase();
+          if (s.textTransform === 'capitalize') text = text.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, function (_, a, b) { return a + b.toUpperCase(); });
+          // a raised or lowered run (®, footnote marks) is given its line's size: PowerPoint shrinks super/subscript itself
+          var base = ru.el;
+          while (base && base !== el && raised(base)) base = base.parentElement;
+          return { text: text, font: s.fontFamily.split(',')[0].replace(/["']/g, '').trim(), size: px(getComputedStyle(base || ru.el).fontSize),
+            weight: parseInt(s.fontWeight, 10) || 400, italic: s.fontStyle === 'italic' || s.fontStyle === 'oblique', color: s.webkitTextFillColor,   // none for words that show a gradient: those are in the picture
+            spacing: px(s.letterSpacing), caps: s.textTransform === 'uppercase',
+            underline: lined(ru.el, el, 'underline'), strike: lined(ru.el, el, 'line-through'), opacity: effOpacity(ru.el, page),
+            valign: (function () { for (var n = ru.el; n && n !== el.parentElement; n = n.parentElement) { var va = raised(n); if (va) return va; if (n === el) break; } return ''; })() };
+        });
+        // collapse spaces at the ends of the block, as the browser does
+        for (var a = 0; a < items.length && !items[a].br; a++) { items[a].text = items[a].text.replace(/^[ \t\r\n\f]+/, ''); if (items[a].text) break; }
+        for (var z = items.length - 1; z >= 0 && !items[z].br; z--) { items[z].text = items[z].text.replace(/[ \t\r\n\f]+$/, ''); if (items[z].text) break; }
+        // the box starts at the block's content top, unless the block's own text starts lower (a block child, such as a
+        // display:block label, comes first, or the block sets its text in its middle, as buttons do): then at the text's first
+        // line, less its half-leading
+        var top = er.top + px(cs.paddingTop) + px(cs.borderTopWidth), line = y0 - Math.max(0, (lh - (single ? y1 - y0 : fsz * 1.15)) / 2);
+        if (/flex|grid/.test(cs.display) || y0 - top > lh * 0.6 || (line > top && (cs.display === 'table-cell' || tag === 'BUTTON'))) top = line;
+        else if (single) top = Math.min(top, y0);
+        mine.push({ x: bx - pr.left, y: top - pr.top, w: bw, h: Math.max(y1 - y0, lh), single: single, rtl: rtl,
+          align: align, lineHeight: lh, bullet: bullet, sign: sign, signColor: bullet ? told.color : '', num: num, indent: bullet ? Math.max(fsz * 1.1, px(rtl ? cs.paddingRight : cs.paddingLeft)) : 0,
+          runs: items.filter(function (i) { return i.br || i.text; }) });
       });
-      if (!isFinite(x0)) return;
-      if (x1 < pr.left || x0 > pr.right || y1 < pr.top || y0 > pr.bottom) return;
-      var er = el.getBoundingClientRect();
-      var padL = parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth), padR = parseFloat(cs.paddingRight) + parseFloat(cs.borderRightWidth);
-      var padT = parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth);
-      var fsz = parseFloat(cs.fontSize), lh = cs.lineHeight === 'normal' ? fsz * 1.2 : parseFloat(cs.lineHeight);
-      var nLines = Object.keys(lines).length;
-      var cl = er.left + padL, cr = er.right - padR;
-      var single = nLines <= 1;
-      var bx = single ? x0 : cl, bw = single ? (x1 - x0) : (cr - cl);
-      var align = cs.textAlign === 'center' ? 'ctr' : (cs.textAlign === 'right' || cs.textAlign === 'end') ? 'r' : cs.textAlign === 'justify' ? 'just' : 'l';
-      if (single) { var slack = Math.max(6, bw * 0.06); if (align === 'ctr') { bx -= slack / 2; } else if (align === 'r') { bx -= slack; } bw += slack; }
-      var bullet = cs.display === 'list-item' && cs.listStyleType !== 'none' ? (cs.listStyleType === 'decimal' ? 'decimal' : 'disc') : null;
-      var num = 0;
-      if (bullet === 'decimal') { num = parseInt((el.parentElement && el.parentElement.getAttribute('start')) || '1', 10) || 1; for (var sib = el.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.tagName === 'LI') num++; }
-      var items = runs.map(function (ru) {
-        if (ru.br) return { br: true };
-        var s = getComputedStyle(ru.el);
-        var white = /pre/.test(s.whiteSpace);
-        // a raised or lowered run (®, footnote marks) is given its line's size: PowerPoint shrinks super/subscript itself
-        var base = ru.el;
-        while (base && base !== el && raised(base)) base = base.parentElement;
-        return { text: white ? ru.text : ru.text.replace(/\s+/g, ' '), font: s.fontFamily.split(',')[0].replace(/["']/g, '').trim(), size: parseFloat(getComputedStyle(base || ru.el).fontSize),
-          weight: parseInt(s.fontWeight, 10) || 400, italic: s.fontStyle === 'italic' || s.fontStyle === 'oblique', color: s.color,
-          spacing: s.letterSpacing === 'normal' ? 0 : parseFloat(s.letterSpacing) || 0, caps: s.textTransform === 'uppercase',
-          underline: /underline/.test(s.textDecorationLine || s.textDecoration), opacity: effOpacity(ru.el, page),
-          valign: (function () { for (var n = ru.el; n && n !== el.parentElement; n = n.parentElement) { var va = raised(n); if (va) return va; if (n === el) break; } return ''; })() };
-      });
-      // collapse spaces at the ends of the block, as the browser does
-      for (var a = 0; a < items.length && !items[a].br; a++) { items[a].text = items[a].text.replace(/^\s+/, ''); if (items[a].text) break; }
-      for (var z = items.length - 1; z >= 0 && !items[z].br; z--) { items[z].text = items[z].text.replace(/\s+$/, ''); if (items[z].text) break; }
-      // the box starts at the block's content top, unless the block's own text starts lower (a block child, such as a
-      // display:block label, comes first): then at the text's first line, less its half-leading
-      var top = er.top + padT;
-      if (y0 - top > lh * 0.6) top = y0 - Math.max(0, (lh - (single ? y1 - y0 : fsz * 1.15)) / 2);
-      else if (single) top = Math.min(top, y0);
-      texts.push({ x: bx - pr.left, y: top - pr.top, w: bw, h: Math.max(y1 - y0, lh), single: single,
-        align: align, lineHeight: lh, bullet: bullet, num: num, indent: bullet ? Math.max(fsz * 1.1, parseFloat(cs.paddingLeft) || 0) : 0, runs: items.filter(function (i) { return i.br || i.text; }) });
+      if (stays || !mine.length) return;
+      Array.prototype.push.apply(texts, mine);
       textEls.push(el);
     });
-    return { w: Math.round(pr.width), h: Math.round(pr.height), texts: texts, images: images, textEls: textEls, imgEls: imgEls };
+    return { w: Math.round(pr.width), h: Math.round(pr.height), own: ownBox(page).join(), texts: texts, images: images, textEls: textEls, imgEls: imgEls };
   }
   if (params.get('pptx') === '1') {
     whenSettled(function () {
       setTimeout(function () {
-        var out = studioPages().map(function (pg) { var p = pptxPlan(pg); return { w: p.w, h: p.h, texts: p.texts, images: p.images }; });
+        ended();
+        var out = slides().map(function (pg) { var p = pptxPlan(pg); return { w: p.w, h: p.h, own: p.own, texts: p.texts, images: p.images }; });
         var meta = document.createElement('meta');
         meta.name = 'studio-pptx';
-        meta.content = JSON.stringify({ pages: out, fonts: FONT_SWAP ? 'web' : 'brand' });
+        meta.content = JSON.stringify({ pages: out, window: window.innerWidth, height: window.innerHeight, fonts: FONT_SWAP ? 'web' : 'brand' });
         document.head.appendChild(meta);
         reportBack(meta);
-      }, 300);
+      }, Math.max(300, LATE - performance.now()));
     });
   }
   if (params.get('pptxbg') === '1') {
     // the picture under the editable text: the same page with its text glyphs and plain images taken out
-    whenSettled(function () {
-      studioPages().forEach(function (pg) {
-        var p = pptxPlan(pg);
+    var st = document.createElement('style');
+    st.textContent = ':where(*)::before,:where(*)::after{-webkit-text-fill-color:currentcolor}';   // what a style adds is in no text box, so it stays
+    var done = [], change = function (el, name, value) {
+      done.push([el, name, el.style.getPropertyValue(name), el.style.getPropertyPriority(name)]);
+      el.style.setProperty(name, value, 'important');
+    };
+    var bare = function () {
+      done.splice(0).reverse().forEach(function (d) { d[0].style.setProperty(d[1], d[2], d[3]); });   // each time from the page as it was
+      if (!st.parentNode) document.head.appendChild(st);
+      ended();
+      slides().forEach(function (pg) {
+        var p = pptxPlan(pg), out = new Set(p.textEls), keep = [];
+        // so does what lies in such a block without a text box of its own, as the words in a field do: it would take over the change
         p.textEls.forEach(function (el) {
-          el.style.setProperty('-webkit-text-fill-color', 'transparent', 'important');
-          el.style.setProperty('text-decoration-color', 'transparent', 'important');
-          el.style.setProperty('text-shadow', 'none', 'important');
-          Array.prototype.forEach.call(el.querySelectorAll('*'), function (c) { if (!isBlockish(getComputedStyle(c))) { c.style.setProperty('-webkit-text-fill-color', 'transparent', 'important'); c.style.setProperty('text-decoration-color', 'transparent', 'important'); } });
-          if (getComputedStyle(el).display === 'list-item') el.style.setProperty('list-style-type', 'none', 'important');
+          Array.prototype.forEach.call(el.querySelectorAll('*'), function (c) { var cs = getComputedStyle(c); if (isBlockish(cs) && !out.has(c)) keep.push([c, cs.webkitTextFillColor === cs.color ? 'currentcolor' : cs.webkitTextFillColor, cs.textShadow]); });
         });
-        p.imgEls.forEach(function (el) { el.style.setProperty('visibility', 'hidden', 'important'); });
+        keep.forEach(function (k) { change(k[0], '-webkit-text-fill-color', k[1]); change(k[0], 'text-shadow', k[2]); });
+        p.textEls.forEach(function (el) {
+          change(el, '-webkit-text-fill-color', 'transparent');
+          change(el, 'text-decoration-color', 'transparent');
+          change(el, 'text-shadow', 'none');
+          Array.prototype.forEach.call(el.querySelectorAll('*'), function (c) { if (!isBlockish(getComputedStyle(c))) { change(c, '-webkit-text-fill-color', 'transparent'); change(c, 'text-decoration-color', 'transparent'); } });
+          if (getComputedStyle(el).display === 'list-item') change(el, 'list-style-type', 'none');
+        });
+        p.imgEls.forEach(function (el) { change(el, 'visibility', 'hidden'); });
       });
+    };
+    whenSettled(function () {
+      bare();
       document.documentElement.setAttribute('data-pptx-bg', '');
+      // ?only=N as well, in this same step and after the text is out. A page that is alone has everything around it hidden, so
+      // all of it counts as hidden and its text can no longer be found: two waits of their own did these two in either order.
+      if (params.get('only') != null) putAlone();
+      window.addEventListener('resize', bare);   // see ?el= below. From 1,200 px on many a website shows words that it hid before, and a script has added some since
     });
   }
 
@@ -409,83 +553,270 @@
       setTimeout(function () {
         // an animation stage clips motion that starts or ends off frame (a camera push, an entrance): not an overflow
         var pages = studioPages().map(function (pg) {
-          var r = pg.getBoundingClientRect();
+          var r = sizeOf(pg);
           var anim = pg.hasAttribute('data-om-exportable-video-with-duration-secs');
-          return { w: Math.round(r.width), h: Math.round(r.height), scrollH: anim ? Math.round(r.height) : pg.scrollHeight };
+          return { w: Math.round(r.width), h: Math.round(r.height), own: ownBox(pg).join(), scrollH: anim ? Math.round(r.height) : pg.scrollHeight };
         });
         var checks = [];
         try { checks = kindChecks(); } catch (e) { checks = ['The kind checks failed: ' + e.message]; }
         var meta = document.createElement('meta');
         meta.name = 'studio-measure';
         var errors = errs.map(function (x) { return x.kind + ': ' + x.message + (x.where && x.message.indexOf(x.where) < 0 ? ' (' + x.where + ')' : ''); });
-        meta.content = JSON.stringify({ pages: pages, hooks: measureHooks(), checks: checks, errors: errors });
+        meta.content = JSON.stringify({ pages: pages, window: window.innerWidth, hooks: measureHooks(), checks: checks, errors: errors });
         document.head.appendChild(meta);
         reportBack(meta);
       }, document.querySelector('three-d-stage') ? 2500 : 0);
     });
   }
+  // An element's own size, in whole px, whatever the zoom of what it lies on. A drawing (<svg>) has no offsetWidth, and its clientWidth
+  // leaves its border out
+  function wide(el) { return el.offsetWidth || (el.clientWidth ? el.clientWidth + edges(el, 'Left', 'Right') : 0); }
+  function high(el) { return el.offsetHeight || (el.clientHeight ? el.clientHeight + edges(el, 'Top', 'Bottom') : 0); }
+  function edges(el, a, b) { var cs = getComputedStyle(el); return (parseFloat(cs['border' + a + 'Width']) || 0) + (parseFloat(cs['border' + b + 'Width']) || 0); }
+  // What an element has from the column, the row or the stage it is in, and would lose once it is alone: its width and its height (with or
+  // without its paddings, as its box-sizing says) and its paddings, which in % count from the column. All in px
+  function ownBox(el) {
+    var cs = getComputedStyle(el);
+    return [cs.width, cs.height, cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map(function (v) { return parseFloat(v) || 0; });
+  }
+  // Where the parts of an element are in its height, and how high they are, in the element's own px
+  function places(el) {
+    var at = el.getBoundingClientRect(), k = drawn(el, at);
+    return Array.prototype.slice.call(el.querySelectorAll('*'), 0, 2000).map(function (c) {
+      var r = c.getBoundingClientRect();
+      return r.width || r.height ? [(r.top - at.top) / k, r.height / k] : [0, 0];
+    });
+  }
+  // The height it had (`was`: that, and the places of its parts, as they were in this window). Text in columns takes a hair more or less room
+  // when it is drawn larger, and with a hair too little some of it goes to one column more. So where the words make that height it is only the
+  // least one. And with a height that is set, the parts that have theirs in % begin to go by it. They did before if the height came from a row
+  // or a stage, but not if it came from the words or was only a least one. The browser knows, so see which way leaves them where they were.
+  function keepHeight(el, high, was) {
+    var cs = getComputedStyle(el), css = el.computedStyleMap && el.computedStyleMap();
+    var flows = css && String(css.get('height')) === 'auto' && (cs.columnCount !== 'auto' || cs.columnWidth !== 'auto' || (/column/.test(cs.flexDirection) && cs.flexWrap !== 'nowrap'));
+    var least = 'height:auto;min-height:Hpx;max-height:', way = flows ? least + 'none' : 'height:Hpx;min-height:0;max-height:none';
+    var set = function (w, h) {
+      put(el, w.replace(/H/g, h));
+      var over = ownBox(el)[1] - h;   // a table puts its caption on top of the height that it is given
+      if (over > 0.5) put(el, w.replace(/H/g, Math.max(0, h - over)));
+    };
+    var off = function (w) {   // how far its parts are from where they were
+      set(w, was.high);
+      return places(el).reduce(function (sum, p, i) { return sum + Math.abs(p[0] - was.parts[i][0]) + Math.abs(p[1] - was.parts[i][1]); }, 0);
+    };
+    var now = flows ? 0 : off(way);
+    if (now > 1 && off(least + 'Hpx') < now - 1) way = least + 'Hpx';
+    set(way, high);
+  }
+  // The margin over the first part of an element lies outside of one that has neither a padding nor a border there: the part begins at its
+  // top. Once the element is alone it holds that margin in, and everything in it is as much lower (higher, if the margin is below 0). So
+  // such a part is looked up before that (null: there is none, or the element is turned), and its margin is taken off after. The margins of
+  // its own first parts count with it, so that may take a second look.
+  function below(el, part) {   // how far under its top a part begins, in the element's own px, whatever position:relative moves it by
+    var at = el.getBoundingClientRect(), cs = getComputedStyle(part);
+    return (part.getBoundingClientRect().top - at.top) / drawn(el, at) - (cs.position === 'relative' ? parseFloat(cs.top) || 0 : 0);
+  }
+  function atItsTop(el) {
+    var at = el.getBoundingClientRect(), first = null;
+    (function look(n) {   // a wrapper with display:contents has no box: what is in it lies right in the element
+      Array.prototype.some.call(n.children, function (c) {
+        var r = c.getBoundingClientRect(), cs = getComputedStyle(c);
+        if (cs.display === 'contents') look(c);
+        else if (r.width && r.height && !/absolute|fixed|sticky/.test(cs.position) && cs.cssFloat === 'none') first = c;
+        return first;
+      });
+    })(el);
+    return first && Math.abs(at.width - wide(el) * drawn(el, at)) <= 1 && Math.abs(below(el, first)) < 0.5 ? first : null;
+  }
+  function backToTop(el, first) {
+    for (var i = 0; first && i < 3; i++) {
+      put(first, 'transition:none');
+      var low = below(el, first);
+      if (Math.abs(low) < 0.5) return;
+      put(first, 'margin-top:' + ((parseFloat(getComputedStyle(first).marginTop) || 0) - low) + 'px');
+    }
+  }
+  // How many times its own size an element is drawn, `at` being where it is: half of it on a canvas that is zoomed out, say
+  function drawn(el, at) {
+    var w = wide(el), h = high(el);
+    if (!w || !h || (Math.abs(at.width - w) <= 1 && Math.abs(at.height - h) <= 1)) return 1;
+    return Math.abs(at.width / w - at.height / h) < 0.03 * at.width / w ? at.width / w : 1;   // one that is turned: see sizeOf
+  }
+  // The size a page or an element has in its picture: as it is drawn. One that is turned or skewed is pictured upright, so there the
+  // box around its drawing says nothing, and its own size counts
+  function sizeOf(el) {
+    var at = el.getBoundingClientRect(), w = wide(el), h = high(el);
+    return w && h && drawn(el, at) === 1 && (Math.abs(at.width - w) > 1 || Math.abs(at.height - h) > 1) ? { width: w, height: h } : at;
+  }
+  // An element that is alone in a picture has a fixed place in the window (its left and top). Inside a canvas that is moved or
+  // zoomed, such a place counts from the canvas; and a component can hold its children in place with !important rules of its
+  // own (deck-stage.js does, for its slides). So look where it came out without a transform: how wide, and the move from there.
+  function fixedAt(el, x, y) {
+    el.style.setProperty('transform-origin', '0 0', 'important');
+    el.style.setProperty('transform', 'none', 'important');
+    var at = el.getBoundingClientRect(), k = drawn(el, at);
+    return { width: at.width, move: Math.abs(at.left - x) < 0.1 && Math.abs(at.top - y) < 0.1 ? '' : 'translate(' + (x - at.left) / k + 'px,' + (y - at.top) / k + 'px) ' };
+  }
+  function put(el, styles) { styles.split(';').forEach(function (d) { var kv = d.split(':'); el.style.setProperty(kv[0], kv[1], 'important'); }); }
+  // What an element is drawn in, from the inside out. What lies in a slot of a component is inside the component.
+  function around(el) {
+    var out = [];
+    for (var n = el; (n = n.assignedSlot || n.parentNode || n.host) && n !== document.documentElement;) if (n.style) out.push(n);
+    return out;
+  }
+  // What is alone in a picture is not where it was, so nothing around it may cut it there. A clip-path does so wherever it is. What
+  // scrolls or hides what sticks out does when it holds the element although its place is fixed: a canvas that is moved, zoomed or turned,
+  // a card with a glass effect (or the body in such a case, as high as what is left in it). Then the place counts from there and not
+  // from the window, which shows at its two corners; and the canvas is taken as it was before it was moved.
+  function free(el) {
+    var at, off;
+    if (gaveIn) return;
+    put(el, 'transition:none');   // or it would only be on its way when it is measured
+    around(el).forEach(function (n) { put(n, 'transition:none;clip-path:none'); });
+    put(el, 'transform:none;left:0;top:0;right:auto;bottom:auto');
+    at = el.getBoundingClientRect(); off = Math.abs(at.left) + Math.abs(at.top);
+    put(el, 'left:auto;top:auto;right:0;bottom:0');
+    at = el.getBoundingClientRect(); off += Math.abs(at.right - window.innerWidth) + Math.abs(at.bottom - window.innerHeight);
+    put(el, 'left:0;top:0;right:auto;bottom:auto');
+    if (off > 1) around(el).forEach(function (n) {
+      put(n, 'transform:none;translate:none;rotate:none;scale:none;perspective:none;will-change:auto;contain:none;content-visibility:visible;overflow:visible');
+    });
+  }
+  // A canvas may have a script that fits it to the window, and set its zoom again whenever that changes: then the place is found again.
+  // A script may also put back whatever free() takes off, without end. After 50 times in a moment it gets its way: from then on what lies
+  // around stays as it is, and only the place is found.
+  var watch = null, gaveIn = false;
+  function keep(el, place) {
+    var times = 0;
+    gaveIn = false;
+    place();
+    if (watch) watch.disconnect();
+    watch = new MutationObserver(function () {
+      if (!times) setTimeout(function () { var more = times > 50; times = 0; if (more) place(); }, 16);
+      if (++times === 50) gaveIn = true;
+      if (times <= 50) place();
+    });
+    around(el).forEach(function (n) { watch.observe(n, { attributes: true, attributeFilter: ['style', 'class'] }); });
+  }
   // ?only=N: show page N alone at the top left (for slide export); ?present=1 is driven by the studio
+  var shown = [];   // the page that is alone now and its first part, each with the style attribute it came with
   function isolate(i, fit) {
+    var st = document.getElementById('__studio_isolate');
+    if (watch) watch.disconnect();
+    if (shown.length) { shown[0][0].removeAttribute('data-studio-show'); st.remove(); }   // the pages are found, and measured, as they are
+    shown.forEach(function (s) { s[0].setAttribute('style', s[1]); });
     var pages = studioPages();
     if (!pages.length) return 0;
     i = Math.max(0, Math.min(pages.length - 1, i));
-    var st = document.getElementById('__studio_isolate') || document.createElement('style');
+    // One that takes its size from what it is in would shrink to its words once it is alone: it keeps the one it has. In a picture that
+    // is the one it had when it was measured (?own=).
+    var pg = pages[i], own = boxOf(!fit && params.get('own')) || ownBox(pg), asked = fit ? 0 : parseFloat(params.get('wide')) || 0, first = atItsTop(pg);
+    var was = { high: ownBox(pg)[1], parts: places(pg) };
+    st = document.createElement('style');
     st.id = '__studio_isolate';
     st.textContent = 'html,body{margin:0!important;overflow:hidden!important;background:' + (fit ? '#111' : '#fff') + '!important}' +
       'body *{visibility:hidden!important}[data-studio-show],[data-studio-show] *{visibility:visible!important}' +
       '#__studio_layer{display:none!important}';
     document.head.appendChild(st);
-    pages.forEach(function (pg) {
-      if (pg.hasAttribute('data-studio-orig-style')) { pg.setAttribute('style', pg.getAttribute('data-studio-orig-style')); }
-      pg.removeAttribute('data-studio-show');
-    });
-    var pg = pages[i];
+    shown = [pg, first].filter(Boolean).map(function (e) { return [e, e.getAttribute('style') || '']; });
     // a page drawn inside a component (a flowing doc-page's sheet): the component shows, and the sheet is made
     // visible directly (the page's own stylesheet cannot reach inside the component)
     var host = pg.getRootNode && pg.getRootNode().host;
     document.querySelectorAll('[data-studio-show-host]').forEach(function (h) { h.removeAttribute('data-studio-show'); h.removeAttribute('data-studio-show-host'); });
     if (host) { host.setAttribute('data-studio-show', ''); host.setAttribute('data-studio-show-host', ''); pg.style.setProperty('visibility', 'visible', 'important'); }
-    if (!pg.hasAttribute('data-studio-orig-style')) pg.setAttribute('data-studio-orig-style', pg.getAttribute('style') || '');
-    var w = pg.offsetWidth, h = pg.offsetHeight;
-    var s = 1, x = 0, y = 0;
-    if (fit) {
-      s = Math.min(window.innerWidth / w, window.innerHeight / h);
-      x = (window.innerWidth - w * s) / 2; y = (window.innerHeight - h * s) / 2;
-    }
     pg.setAttribute('data-studio-show', '');
-    pg.style.setProperty('position', 'fixed', 'important');
-    pg.style.setProperty('left', x + 'px', 'important');
-    pg.style.setProperty('top', y + 'px', 'important');
-    pg.style.setProperty('margin', '0', 'important');
-    pg.style.setProperty('box-shadow', 'none', 'important');
-    pg.style.setProperty('transform-origin', '0 0', 'important');
-    pg.style.setProperty('transform', 'scale(' + s + ')', 'important');
-    pg.style.setProperty('z-index', '2147483646', 'important');
+    if (own[0]) put(pg, 'width:' + own[0] + 'px;min-width:0;max-width:none');
+    put(pg, 'position:fixed;margin:0;box-shadow:none;z-index:2147483646');
+    var place = function () {
+      var s = 1, x = 0, y = 0;
+      free(pg);
+      if (own) {   // the first time only
+        if (ownBox(pg).slice(2).join() !== own.slice(2).join()) put(pg, 'padding:' + own.slice(2).join('px ') + 'px');
+        backToTop(pg, first);
+        if (own[1] && (!fit || Math.abs(ownBox(pg)[1] - own[1]) > 0.5)) keepHeight(pg, own[1], was);   // in Present one that is as high as it was may still grow: a script may add some words
+        own = null;
+      }
+      if (fit) {
+        fixedAt(pg, 0, 0);
+        var k = drawn(pg, pg.getBoundingClientRect()), w = wide(pg) * k, h = high(pg) * k;
+        s = Math.min(window.innerWidth / w, window.innerHeight / h);
+        x = (window.innerWidth - w * s) / 2; y = (window.innerHeight - h * s) / 2;
+      }
+      put(pg, 'left:' + x + 'px;top:' + y + 'px');
+      var to = fixedAt(pg, x, y);
+      if (asked && Math.abs(asked / to.width - 1) > 0.01) s = asked / to.width;   // one on a canvas that is zoomed, or with a zoom of its own
+      put(pg, 'transform:' + to.move + 'scale(' + s + ')');
+    };
+    keep(pg, place);
+    if (!fit) window.addEventListener('resize', place);   // see ?el= below: the window changes just before the picture
     return pages.length;
   }
   window.__studioIsolate = isolate;
+  function boxOf(sent) { var box = (sent || '').split(',').map(parseFloat); return box.length === 6 && box.every(isFinite) ? box : null; }
+  // What the editor sends along when it asks for the picture of one element: its size, and that and its paddings exactly. Where it is
+  // drawn at its own size, that is what it takes up. On a zoomed canvas, or turned, its styles say it (those of words in a line don't, so
+  // half a px more): a little less, and its last word goes to the next line.
+  window.__studioOwn = function (el) {
+    var at = el.getBoundingClientRect(), w = wide(el) || at.width, h = high(el) || at.height, box = ownBox(el);
+    if (Math.abs(at.width - w) > 1 || Math.abs(at.height - h) > 1) {
+      var more = getComputedStyle(el).boxSizing === 'border-box' ? 0 : 1;
+      at = { width: box[0] ? box[0] + more * (box[3] + box[5] + edges(el, 'Left', 'Right')) : w + 0.5,
+        height: box[1] ? box[1] + more * (box[2] + box[4] + edges(el, 'Top', 'Bottom')) : h + 0.5 };
+    }
+    return { w: w, h: h, own: [at.width, at.height].concat(box.slice(2)).join() };
+  };
   // ?el=<css selector>: one element alone at the top left, at its own size (Export › PNG of the selected element)
   if (params.get('el')) {
     whenSettled(function () {
       var target = null;
       try { target = document.querySelector(params.get('el')); } catch (e) { target = null; }
       if (!target) { document.documentElement.setAttribute('data-studio-el-missing', ''); return; }
-      var r = target.getBoundingClientRect();
-      target.style.setProperty('width', r.width + 'px', 'important');
-      target.style.setProperty('height', r.height + 'px', 'important');
-      target.style.setProperty('box-sizing', 'border-box', 'important');
+      if (target.hasAttribute('data-studio-show')) return;   // ?now=1 comes twice
+      put(target, 'transition:none');
+      var at = target.getBoundingClientRect(), zoom = drawn(target, at), own = boxOf(params.get('own')) || window.__studioOwn(target).own.split(',').map(Number);
+      var first = atItsTop(target), kind = getComputedStyle(target).display, was = { high: parseFloat(window.__studioOwn(target).own.split(',')[1]), parts: places(target) };
+      // Words in a line take up what their letters do. As a block of their own they would get the height of the line, and sit lower
+      if (kind === 'inline' && target.getClientRects().length === 1) put(target, 'line-height:' + (own[1] - own[2] - own[4] - edges(target, 'Top', 'Bottom')) + 'px');
+      // The cells of a row lose the columns of their table: each keeps its share of the row
+      var table = function (n) { while (n && !/^(inline-)?table$/.test(getComputedStyle(n).display)) n = n.parentElement; return n; };
+      var cells = Array.prototype.filter.call(/^table-.*(row|group)$/.test(kind) ? target.querySelectorAll('*') : [], function (c) {
+        return getComputedStyle(c).display === 'table-cell' && table(c) === table(target);
+      }).map(function (c) { var r = c.getBoundingClientRect(); return { cell: c, left: (r.left - at.left) / at.width * own[0], wide: r.width / at.width * own[0], top: (r.top - at.top) / zoom, high: r.height / zoom }; });
+      cells.forEach(function (c) { put(c.cell, 'box-sizing:border-box;width:' + c.wide + 'px;min-width:' + c.wide + 'px' + (c.cell.rowSpan > 1 ? '' : ';height:' + c.high + 'px')); });
+      // and what is in one cell keeps its place in the height
+      if (kind === 'table-cell') put(target, 'align-content:' + ({ middle: 'center', bottom: 'end' }[getComputedStyle(target).verticalAlign] || 'start'));
+      put(target, 'box-sizing:border-box;width:' + own[0] + 'px;min-width:0;max-width:none;padding:' + own.slice(2).join('px ') + 'px');
       var st = document.createElement('style');
       st.textContent = 'html,body{margin:0!important;overflow:hidden!important;background:transparent!important}body *{visibility:hidden!important}' +
         '[data-studio-show],[data-studio-show] *{visibility:visible!important}#__studio_layer{display:none!important}';
       document.head.appendChild(st);
       target.setAttribute('data-studio-show', '');
-      ['position:fixed', 'left:0', 'top:0', 'margin:0', 'transform:none', 'z-index:2147483646'].forEach(function (d) { var kv = d.split(':'); target.style.setProperty(kv[0], kv[1], 'important'); });
+      put(target, 'position:fixed;margin:0;z-index:2147483646');
+      backToTop(target, first);
+      keepHeight(target, own[1], was);
+      // And its place in the row: the gap that a table has around its cells is inside of the row now, and a cell of the row above that reached
+      // into this one is gone
+      var now = target.getBoundingClientRect(), k = drawn(target, now), least = function (list) { return Math.min.apply(null, list); };
+      cells.forEach(function (c) { var r = c.cell.getBoundingClientRect(); c.by = [c.left - (r.left - now.left) / k, (r.top - now.top) / k]; });
+      var up = cells.length && least(cells.map(function (c) { return c.top; })) - least(cells.map(function (c) { return c.by[1]; }));
+      cells.forEach(function (c) { put(c.cell, 'position:relative;left:' + c.by[0] + 'px;top:' + up + 'px'); });
+      // One that is drawn larger or smaller than its own size (by its own transform or by its canvas) is drawn as wide as the picture
+      // (?wide=, in whole px, so where that is its own width, the exact one counts). The browser gives the window its frame while the page
+      // runs and takes it away for the picture, so look again when it does.
+      var asked = parseFloat(params.get('wide')) || window.innerWidth;
+      if (Math.abs(asked - own[0]) <= 1) asked = own[0];
+      var corner = function () {
+        free(target);
+        var to = fixedAt(target, 0, 0);
+        put(target, 'transform:' + ((to.move + (zoom === 1 || Math.abs(asked - to.width) < 0.1 ? '' : 'scale(' + asked / to.width + ')')) || 'none'));
+      };
+      keep(target, corner);
+      window.addEventListener('resize', corner);
       document.documentElement.setAttribute('data-studio-isolated', '');
     });
   }
-  if (params.get('only') != null) {
-    whenSettled(function () { isolate(parseInt(params.get('only'), 10) || 0, false); document.documentElement.setAttribute('data-studio-isolated', ''); });
-  }
+  function putAlone() { isolate(parseInt(params.get('only'), 10) || 0, false); document.documentElement.setAttribute('data-studio-isolated', ''); }
+  if (params.get('only') != null && params.get('pptxbg') !== '1') whenSettled(putAlone);   // with ?pptxbg=1 it is done there
   // Slide decks (deck-stage, and Claude Design's deck starter) post {slideIndexChanged} to their own window on every
   // change: pass it on to the studio, which shows the slide's speaker notes and keeps the presenter view in step.
   window.addEventListener('message', function (e) {
@@ -508,14 +839,14 @@
   if (params.get('present') === '1') {
     // A deck (deck-stage) presents itself: full screen, its own keys and clicks; the studio only hears where it is.
     var isDeck = function () { return !!document.querySelector('deck-stage'); };
-    var cur = 0;
-    var go = function (n) { if (isDeck()) return; var total = isolate(n, true); cur = Math.max(0, Math.min(total - 1, n)); try { window.parent.postMessage({ type: '__studio_present_at', index: cur, total: total }, '*'); } catch (e) { /* alone */ } };
+    var cur = 0, total = 0;
+    var go = function (n) { if (isDeck()) return; total = isolate(n, true); cur = Math.max(0, Math.min(total - 1, n)); try { window.parent.postMessage({ type: '__studio_present_at', index: cur, total: total }, '*'); } catch (e) { /* alone */ } };
     whenSettled(function () { go(0); });
     window.addEventListener('message', function (e) { if (e.data && e.data.type === '__studio_present_go') go(e.data.index); });
     window.addEventListener('resize', function () { go(cur); });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { try { window.parent.postMessage({ type: '__studio_present_end' }, '*'); } catch (x) { /* alone */ } return; }
-      if (isDeck()) return;
+      if (isDeck() || !total) return;   // a design without pages (an app's screen, a website) stays as it is, and the keys scroll it
       if (['ArrowRight', 'PageDown', ' ', 'ArrowDown'].indexOf(e.key) >= 0) { e.preventDefault(); go(cur + 1); }
       else if (['ArrowLeft', 'PageUp', 'ArrowUp'].indexOf(e.key) >= 0) { e.preventDefault(); go(cur - 1); }
     });

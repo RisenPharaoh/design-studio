@@ -70,14 +70,14 @@ def _text_shape(sid, t, X, Y, k):
     """One text block as a PowerPoint text box. X(px), Y(px) map page px to EMU; k is EMU per page px."""
     pt = k / 12700.0   # points per page px
     ind = int(t.get("indent", 0) * k) if t.get("bullet") else 0
-    x, y = X(t["x"]) - ind, Y(t["y"])
+    x, y = X(t["x"]) - (0 if t.get("rtl") else ind), Y(t["y"])   # room for the mark of a list
     cx, cy = max(12700, int(t["w"] * k) + ind), max(12700, int(t["h"] * k))
     algn = t.get("align", "l")
     lh = int(round(t.get("lineHeight", 0) * pt * 100))
-    ppr = '<a:pPr algn="%s"%s>' % (algn, ' marL="%d" indent="-%d"' % (ind, ind) if ind else "")
+    ppr = '<a:pPr algn="%s"%s%s>' % (algn, ' marL="%d" indent="-%d"' % (ind, ind) if ind else "", ' rtl="1"' if t.get("rtl") else "")
     ppr += ('<a:lnSpc><a:spcPts val="%d"/></a:lnSpc>' % lh if lh > 0 else "")
     if t.get("bullet") == "disc":
-        ppr += '<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>'
+        ppr += '<a:buClr><a:srgbClr val="%s"/></a:buClr><a:buFont typeface="Arial"/><a:buChar char="%s"/>' % (_rgb(t.get("signColor"))[0], "".join("&#%d;" % ord(c) for c in t.get("sign") or "\u2022"))
     else:
         ppr += "<a:buNone/>"
     ppr += "</a:pPr>"
@@ -101,6 +101,8 @@ def _text_shape(sid, t, X, Y, k):
             attrs += ' cap="all"'
         if r.get("underline"):
             attrs += ' u="sng"'
+        if r.get("strike"):
+            attrs += ' strike="sngStrike"'
         if r.get("valign") in ("super", "sub"):
             attrs += ' baseline="%d"' % (30000 if r["valign"] == "super" else -25000)
         face = escape(r.get("font") or "Calibri", {'"': "&quot;"})

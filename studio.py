@@ -6,13 +6,13 @@ computer, renders their pages with the page runtime the export already carries
 (`support.js`), and adds the editing tools around them: select an element and
 change it, edit text in place, comments, the Tweaks panel from each page's
 props, version history and undo, code view, brand check, print to PDF and
-exports. AI edits go to Claude through one of three engines (see studio_ai.py).
+exports. AI edits go through one of five engines (see studio_ai.py).
 
 Run:   py -3.12 studio.py            (then open http://127.0.0.1:8765)
        py -3.12 studio.py --open     (opens the browser too)
 Import a Claude Design export:  py -3.12 studio.py --import "C:\\path\\Claude Design projects.zip"
 
-Python 3.10+, standard library only. Listens on 127.0.0.1 only.
+Python 3.10+, standard library only. Listens on 127.0.0.1 only, unless phone access is on.
 """
 import argparse
 import difflib
@@ -30,13 +30,14 @@ import uuid
 import webbrowser
 import zipfile
 import zlib
-from collections import deque
+from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import studio_brand  # noqa: E402 - the house brand's own text and starter page
+import studio_text  # noqa: E402 - how the text files of a project are read and written
 
 ROOT = Path(__file__).resolve().parent
 APP_DIR = ROOT / "app"
@@ -226,7 +227,8 @@ def guess_mime(p):
 
 
 def read_text(p):
-    return p.read_text(encoding="utf-8", errors="replace")
+    """A file's text as the editor works on it: whatever encoding the file is in (studio_text.py), "\\n" for every line end."""
+    return studio_text.read(p)
 
 
 def replace_file(tmp, dst):
@@ -241,12 +243,19 @@ def replace_file(tmp, dst):
             time.sleep(0.05)
 
 
-def write_text(p, text):
+def write_bytes(p, data):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + "." + uuid.uuid4().hex[:6] + ".studio-tmp")   # unique: two saves at once never share one
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    tmp.write_bytes(data)
     replace_file(tmp, p)
+
+
+def write_text(p, text, name=None):
+    """Write text into a file the way the file is: in its encoding, with its byte order mark and line ends. A new file is
+    UTF-8, as the text is. Returns what the person is to be told about it (studio_text.to_bytes), or ""."""
+    data, told = studio_text.to_bytes(text, p.read_bytes() if p.is_file() else None, name or p.name)
+    write_bytes(p, data)
+    return told
 
 
 def mtime_of(p):
@@ -391,19 +400,20 @@ def snapshot(project, rel, label, kind=None):
 
 
 def snapshot_content(project, rel, content, label):
-    """Keep `content` as a version of `rel` (used when Claude has already changed the file)."""
+    """Keep `content` as a version of `rel` (used when Claude has already changed the file): the bytes the file had, so that
+    Undo gives back every letter in its own encoding; or text, which is kept as UTF-8."""
     file_path(project, rel, must_exist=False)
+    data = content if isinstance(content, bytes) else content.encode("utf-8")
     with _lock:
         d = history_dir(project, rel)
         d.mkdir(parents=True, exist_ok=True)
         vid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
-        with open(d / (vid + ".snap"), "w", encoding="utf-8", newline="") as f:
-            f.write(content)
+        (d / (vid + ".snap")).write_bytes(data)
         idx = history_index(project, rel)
         for v in idx:   # Claude's change is a new change: earlier redo points no longer apply, as in snapshot()
             if v.get("kind") == "redo":
                 v["kind"] = "old-redo"
-        idx.append({"id": vid, "label": label or "Saved", "time": time.time(), "size": len(content.encode("utf-8"))})
+        idx.append({"id": vid, "label": label or "Saved", "time": time.time(), "size": len(data)})
         while len(idx) > MAX_VERSIONS:   # drop the oldest version, its file and picture, as snapshot() does
             old = idx.pop(0)
             for ext in (".snap", ".png"):
@@ -455,30 +465,39 @@ def save_file(project, rel, content, label, base_mtime=None):
     with _lock:
         if base_mtime and p.exists() and str(mtime_of(p)) != str(base_mtime):
             raise StudioError("The file changed on disk since it was opened. Reload it first.", 409)
-        if p.exists() and read_text(p) == content:
+        # The editor works on text with "\n" line ends; the file keeps its own encoding and line ends (studio_text.py).
+        if p.exists() and read_text(p) == studio_text.lf(content):
             return {"mtime": str(mtime_of(p)), "unchanged": True}
-        # The editor sees "\n" line ends (files are read with universal newlines); a file that used
-        # Windows "\r\n" line ends keeps them.
-        if p.exists() and "\r\n" not in content and b"\r\n" in p.read_bytes()[:65536]:
-            content = content.replace("\n", "\r\n")
         snapshot(project, rel, "Before: " + (label or "save"))
-        write_text(p, content)
+        told = write_text(p, content, rel)
     after_change(project, rel)
-    return {"mtime": str(mtime_of(p))}
+    return {"mtime": str(mtime_of(p)), "notice": told} if told else {"mtime": str(mtime_of(p))}
 
 
-def version_text(project, rel, vid):
+def version_bytes(project, rel, vid):
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", vid or ""):
         raise StudioError("bad version id")
     f = history_dir(project, rel) / (vid + ".snap")
     if not f.exists():
         raise StudioError("version not found", 404)
-    return f.read_bytes().decode("utf-8", errors="replace")   # keeps "\r\n", so Restore keeps a version's line ends
+    return f.read_bytes()
+
+
+def version_text(project, rel, vid):
+    """A version as the editor shows it: in its own encoding, with "\\n" line ends."""
+    return studio_text.decode(version_bytes(project, rel, vid))[0]
 
 
 def restore(project, rel, vid):
-    text = version_text(project, rel, vid)
-    return save_file(project, rel, text, "restore " + vid)
+    data = version_bytes(project, rel, vid)   # the version exactly as kept, whatever it is in
+    p = file_path(project, rel, must_exist=False)
+    with _lock:
+        if p.is_file() and p.read_bytes() == data:
+            return {"mtime": str(mtime_of(p)), "unchanged": True}
+        snapshot(project, rel, "Before: restore " + vid)
+        write_bytes(p, data)
+    after_change(project, rel)
+    return {"mtime": str(mtime_of(p))}
 
 
 def _take_version(project, rel, wanted_kind, new_kind, new_label):
@@ -595,9 +614,11 @@ def rename(project, rel, new_rel):
         new_h.parent.mkdir(parents=True, exist_ok=True)
         os.replace(old_h, new_h)
     _move_sections(project, old_norm, rel_of(project, dst))   # its section on the project page goes with it
+    _move_page_notes(project, old_norm, rel_of(project, dst))   # and its comments and review status
     try:
         import studio_ai
         studio_ai.move_author(project_root(project), old_norm, rel_of(project, dst))   # and the record of who made it
+        studio_ai.move_requests(project_root(project), old_norm, rel_of(project, dst))   # and what the chat says of it
     except Exception:  # noqa: BLE001
         pass
     return {"path": rel_of(project, dst)}
@@ -677,12 +698,15 @@ def write_editmode(project, rel, edits):
 # ---------------------------------------------------------------- comments and requests
 
 def load_json(path, default):
-    if path.exists():
+    for i in range(20):
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
         except ValueError:
             return default
-    return default
+        except PermissionError:   # on Windows for a moment, while another thread puts a new one in its place (replace_file)
+            if i == 19:
+                raise
+            time.sleep(0.05)
 
 
 def save_json(path, data):
@@ -694,6 +718,17 @@ def save_json(path, data):
 
 def comments_file(project):
     return studio_path(project, "comments.json")
+
+
+def load_comments(project):
+    """The comments of a project, each with an id. What else a damaged file may hold is left out."""
+    there = load_json(comments_file(project), [])
+    there = [c for c in there if isinstance(c, dict)] if isinstance(there, list) else []
+    for i, c in enumerate(there):
+        c["id"] = c.get("id") or "no-id-%d" % i
+        if not isinstance(c.get("replies", []), list):
+            del c["replies"]
+    return there
 
 
 def list_requests(project):
@@ -818,29 +853,154 @@ def _resolve(base_dir, url, root):
     return p if p and root in p.parents and p.is_file() else None
 
 
-def _inline_css(css, css_dir, root, seen):
-    def imp(m):
-        url = m.group(2) or m.group(3)
-        if not _is_local(url):
-            return m.group(0)
-        p = _resolve(css_dir, url, root)
-        if not p or p in seen:
-            return ""
-        seen.add(p)
-        return _inline_css(read_text(p), p.parent, root, seen)
-    css = re.sub(r"""@import\s+(?:url\()?\s*(?:(["'])(.*?)\1|([^\s;)]+))\s*\)?[^;]*;""", imp, css)
+# The attributes of a start tag, one after the other as a browser takes them: a name, and a value in double quotes, in single ones or in none.
+# There may be no space between two of them, and a quote too many between them is passed over.
+_ATTR_RE = re.compile(r"""(\s?)([^\s"'<>/=]+)(?:(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?""")
 
-    def url(m):
-        u = m.group(2)
-        if not _is_local(u) or u.startswith("data:"):
-            return m.group(0)
-        p = _resolve(css_dir, u, root)
-        return "url(\"" + _data_uri(p) + "\")" if p else m.group(0)
-    return re.sub(r"""url\(\s*(["']?)([^"')]+)\1\s*\)""", url, css)
+
+def _attrs(tag):
+    """The attributes of one start tag by lower-case name, as a browser reads them (the first of a name counts, entities
+    are decoded); an attribute with no value, like disabled, is ""."""
+    out = {}
+    for m in _ATTR_RE.finditer(tag, re.match(r"<[^\s/>]*", tag).end()):
+        out.setdefault(m.group(2).lower(), html.unescape(next((g for g in m.groups()[3:] if g is not None), "")))
+    return out
+
+
+# url(...) as it is written in a style sheet, a <style> block or a style="..." attribute: in quotes, in the &quot; an
+# attribute may use for them, or bare
+_URL_RE = re.compile(r"""url\(\s*(?:"([^"\n]+)"|'([^'\n]+)'|(&quot;|&apos;|&#0*3[49];|&#x0*2[27];)((?:(?!\3)[^"'\n])+)\3|([^\s"'()]+))\s*\)""", re.I)
+
+
+def _find(base_dir, url, root):
+    """The project's file that an address in a page or a style sheet names, or None."""
+    if not _is_local(url) or "{{" in url or len(url) > 2000:
+        return None
+    return _resolve(base_dir, url, root) or (_resolve(base_dir, html.unescape(url), root) if "&" in url else None)
+
+
+def _data_of(p, url):
+    """The file as a data address, with the #part the address named (a picture in an SVG file of several)."""
+    part = re.search(r"#[\w.:-]+$", url)
+    return _data_uri(p) + (part.group(0) if part else "")
+
+
+def _inline_urls(text, base_dir, root):
+    """url(address) of a file of the project becomes url(data:...). A data address has no quote, space or bracket in it,
+    so it fits wherever the url() stood: a style sheet, a style="..." attribute in either kind of quote (a quote
+    inside the attribute would end it there, and drop the picture and every style after it), a script's string."""
+    def one(m):
+        u = m.group(1) or m.group(2) or m.group(4) or m.group(5)
+        p = _find(base_dir, u, root)
+        return "url(" + _data_of(p, u) + ")" if p else m.group(0)
+    return _URL_RE.sub(one, text)
+
+
+def _text_address(text, kind="css"):
+    import base64
+    return "data:text/%s;charset=utf-8;base64," % kind + base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _readdressed(tag, name, address):
+    """A start tag with another address in its attribute `name`, in the quotes it has (or none: the tag may be in a script's string). A
+    checksum of the file that was there no longer fits, and goes."""
+    def one(m):
+        if m.group(2).lower() == "integrity":
+            return ""
+        return _with_value(m, address) if m.group(2).lower() == name and m.group(3) else m.group(0)
+    return _ATTR_RE.sub(one, tag)
+
+
+def _with_value(m, value):
+    """An attribute that _ATTR_RE found, with another value in the same quotes."""
+    q = '"' if m.group(4) is not None else "'" if m.group(5) is not None else ""
+    return m.group(1) + m.group(2) + m.group(3) + q + value + q
+
+
+# What can stand before the first rule of a style sheet, with its imports: an address, and what the import is for (media, a
+# layer, supports). A browser takes no notice of an import further down.
+_HEAD_RE = re.compile(r"""\s+|/\*.*?\*/|<!--|-->|@charset\b[^;]*;|@layer\b[^;{]*;|"""
+                      r"""@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))\s*\)|"([^"]*)"|'([^']*)')([^;]*)(?:;|\Z)""", re.I | re.S)
+
+
+def _inline_css(css, css_dir, root, seen, within="", trail=(), own=False):
+    """A style sheet as one text, with the sheets it imports and its pictures and fonts in it.
+
+    An imported sheet takes the place of its import, inside a media rule if it was for some media only. Some have to stay
+    imports, with the sheet in a data address: one for a layer or with supports(), and one that holds an import of a sheet on
+    the web. A browser wants every import before the first rule, so those ahead of such a one stay imports as well.
+    seen: how often each sheet is in already, in all and for what it was for. One that is imported again comes in again, since the
+    last rule counts, but without its fonts. `within`: what this one is for. `trail`: the sheets around this one, so that two
+    that import each other end. `own`: a <style> of the page itself, where every import stays one (the <style> may be a
+    script's string, which rules with their quotes and lines would end)."""
+    head, stays, pos = [], -1, 0   # head: (the import, the rules that can stand for it), in order; stays: the last that has no such rules
+    while True:
+        m = _HEAD_RE.match(css, pos)
+        if not m or (m.group(0)[:6].lower() == "@layer" and any(a != b for a, b in head)):   # after an import, @layer ends them
+            break
+        pos = m.end()
+        url = next((g for g in m.groups()[:5] if g is not None), None)
+        if url is None:
+            head.append((m.group(0), m.group(0)))
+            continue
+        p, what = _find(css_dir, url, root), m.group(6).strip()
+        wants = "" if what.lower() == "all" else what
+        use = (within + " / " + wants.lower()) if wants else within
+        if not p:
+            if own or not _is_local(url) or "{{" in url:   # a sheet on the web; one that is missing does nothing, and goes
+                head.append((m.group(0), None))
+                stays = len(head) - 1
+            continue
+        if p in trail or seen[p] == 20:   # as often is no design, but sheets that import each other in every way there is
+            continue
+        seen.update((p, (p, use)))
+        inner = _inline_css(read_text(p), p.parent, root, seen, use, trail + (p,))
+        if seen[(p, use)] > 1:
+            inner = re.sub(r"@font-face\s*\{[^{}]*\}", "", inner, flags=re.I)
+        rules = "@media %s {\n%s\n}" % (wants, inner) if wants else inner
+        if own or re.search(r"\b(?:layer|supports)\b", wants, re.I) or _imports(inner):
+            rules, stays = None, len(head)
+        head.append(("@import url(%s)%s;" % (_text_address(inner), " " + wants if wants else ""), rules))
+    return "".join(a if i <= stays else b for i, (a, b) in enumerate(head)) + _inline_urls(css[pos:], css_dir, root)
+
+
+def _imports(css):
+    """Whether a style sheet begins with an import."""
+    pos = 0
+    while True:
+        m = _HEAD_RE.match(css, pos)
+        if not m:
+            return False
+        if m.group(0)[:7].lower() == "@import":
+            return True
+        pos = m.end()
+
+
+# One start tag of the names given, whatever its quoted attributes hold; and a whole <style> (one that is never closed ends where
+# the next begins). As in a browser, a quote begins a value only after a "=" (in a script's string there may be a backslash between), and one
+# too many is just a letter. A broken page of a megabyte must not make these start over at every "<".
+_REST = r"""(?:[^<>=]|=(?!\s*\\?["'])|=\s*\\?"[^"]*"|=\s*\\?'[^']*')*"""
+_TAG = r"<(?:%s)\b" + _REST + ">"
+_WHOLE = r"(?![\w.:-])"   # <title-bar> is an element of a page's own, and no <title>. An <image-slot> does have a picture
+_STYLE_RE = re.compile("(" + _TAG % ("style" + _WHOLE) + r")(.*?)(</style\s*>|(?=<style" + _WHOLE + r")|\Z)", re.I | re.S)
+# A page from script to script. A script that is commented out stays as it is, since a "-->" in its file would end the comment. And a "<!--"
+# begins no comment in a script's words, in a style, a title or a text field, or in a tag.
+_STEPS_RE = re.compile(r"<!--(?:-?>|.*?(?:-->|\Z))|(" + _TAG % ("script" + _WHOLE) + r")(.*?)(</script\s*>|\Z)"
+                       r"|<(style|title|textarea)" + _WHOLE + _REST + r"(?<!/)>.*?(?:</\4\s*>|\Z)|<[a-z]" + _REST + ">", re.I | re.S)
+PICTURED = "img|source|image|(?:video|audio|track|(body|table|td|th))" + _WHOLE   # the tags that name a picture, a sound or a film; those of the group as their background
+
+
+def _style_tag(css, attrs=""):
+    return "<style%s>\n%s\n</style>" % (attrs, re.sub(r"</(?=style)", r"<\\/", css, flags=re.I))
 
 
 def _script_tag(js, attrs=""):
-    return "<script" + (" " + attrs if attrs else "") + ">\n" + js.replace("</script", "<\\/script") + "\n</script>"
+    js = re.sub(r"</(?=script)", r"<\\/", js, flags=re.I)
+    # In a script, a "<!--" and then a "<script" with no "-->" after it make a browser pass over the next "</script>", and the rest of the page is lost
+    closed, end, rest = js.rpartition("-->")
+    if re.search(r"<script[\s/>]", rest.partition("<!--")[2], re.I):
+        rest = rest.replace("<!--", "\\x3c!--")
+    return "<script" + (" " + attrs if attrs else "") + ">\n" + closed + end + rest + "\n</script>"
 
 
 def export_standalone(project, rel):
@@ -850,7 +1010,13 @@ def export_standalone(project, rel):
     page = file_path(project, rel)
     base_dir = page.parent
     text = read_text(page)
-    seen = set()
+    seen = Counter()
+    strict = re.search(r"""<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy""", text, re.I)   # it may allow no address with a file in it
+
+    def own_style(m):   # what a <style> of the page imports; its url() are done with the rest of the page
+        css = m.group(2)
+        return m.group(1) + (_inline_css(css, base_dir, root, Counter(), own=True) if m.group(3) and _imports(css) else css) + m.group(3)
+    text = _STYLE_RE.sub(own_style, text)
 
     def ds_base(js, js_dir):
         bm = re.search(r"""const\s+base\s*=\s*['"]([^'"]*)['"]""", js)
@@ -866,17 +1032,15 @@ def export_standalone(project, rel):
         for c in css_files:
             p = _resolve(ds_dir, c, root)
             if p:
-                parts.append("<style>\n" + _inline_css(read_text(p), p.parent, root, seen) + "\n</style>")
+                parts.append(_style_tag(_inline_css(read_text(p), p.parent, root, seen, "", (p,))))
         b = _resolve(ds_dir, "_ds_bundle.js", root)
         if b:
             parts.append(_script_tag(read_text(b)))
         return "\n".join(parts)
 
     def script(m):
-        src = m.group(2)
-        if not _is_local(src):
-            return m.group(0)
-        p = _resolve(base_dir, src, root)
+        a = _attrs(m.group(1))
+        p = _find(base_dir, a.get("src", ""), root)
         if not p:
             return m.group(0)
         js = read_text(p)
@@ -884,46 +1048,73 @@ def export_standalone(project, rel):
             out = ds_base(js, p.parent)
             if out is not None:
                 return out
+        if {"defer", "async", "onload", "onerror"} & set(a) and a.get("type", "").lower() in ("", "text/javascript", "application/javascript") and not strict:
+            # The first two may count on finding the whole page, and the others wait to be told that the file is there. A script without an
+            # address of its own runs at once and tells nobody. What its strings name comes in here, since nothing looks into the address later.
+            js = re.sub(_TAG % PICTURED, told(shown), re.sub(_TAG % ("link" + _WHOLE), told(lambda tag, _=0: link(tag, True)), js, flags=re.I), flags=re.I)
+            return _readdressed(m.group(1), "src", _text_address(_inline_urls(js, base_dir, root), "javascript")) + "</script>"
         # Keep the tag's other attributes: type="text/babel" (JSX), type="module", data-*.
-        opening = m.group(0)[:m.group(0).index(">")]
-        attrs = re.sub(r"""\s+src=(["'])[^"']*\1""", "", opening[len("<script"):], flags=re.I).strip()
+        attrs = _ATTR_RE.sub(lambda a: "" if a.group(2).lower() == "src" else a.group(0), m.group(1)[len("<script"):-1]).strip()
         return _script_tag(js, attrs)
-    text = re.sub(r"""<script\b[^>]*?\bsrc=(["'])([^"']+)\1[^>]*>\s*</script>""", script, text, flags=re.I)
 
-    def link(m):
+    def told(change):
+        # The same for a tag in a script's string that has its quotes written as \" (or \'): they stay so. Those without a backslash are the
+        # script's own, which puts the tag together there: "<img src=\"" + name + "\">"
+        def one(m):
+            for q in "\"'":
+                tag = m.group(0).replace("\\" + q, "\0").replace(q, "\1").replace("\0", q)
+                plain = m.re.fullmatch(tag) if q in tag and "\\" not in tag else None
+                new = change(plain, True) if plain else tag
+                if new != tag:
+                    return new.replace(q, "\\" + q).replace("\1", q)
+            return change(m)
+        return one
+
+    def link(m, inside=False):   # inside: in the text of a script
         tag = m.group(0)
-        if not re.search(r"""rel=["']?stylesheet""", tag, re.I):
-            return tag
-        hm = re.search(r"""href=(["'])([^"']+)\1""", tag, re.I)
-        if not hm or not _is_local(hm.group(2)):
-            return tag
-        p = _resolve(base_dir, hm.group(2), root)
+        a = _attrs(tag)
+        kinds = a.get("rel", "").lower().split()   # rel="alternate stylesheet" is two words
+        sheet = "stylesheet" in kinds or ("onload" in a and "preload" in kinds and a.get("as", "").lower() == "style")
+        p = _find(base_dir, a.get("href", ""), root) if sheet else None
         if not p:
             return tag
-        return "<style>\n" + _inline_css(read_text(p), p.parent, root, seen) + "\n</style>"
-    text = re.sub(r"<link\b[^>]*>", link, text, flags=re.I)
+        # A <style> is always on. A sheet that is off, an alternate one, and one that a script of its own switches on once it has
+        # loaded (media="print" onload="this.media='all'", or a preload) stay a <link>, with their own words. The address becomes
+        # the sheet itself. So does one in a script's string, which a <style> with its lines would end.
+        own = (("disabled" in a or "alternate" in kinds or "onload" in a) and not strict) or inside or any(start <= m.start() < end for start, end in scripts)
+        css = _inline_css(read_text(p), p.parent, root, Counter() if own else seen, "" if own else a.get("media", "").strip().lower(), (p,))
+        if own:
+            return _readdressed(tag, "href", _text_address(css))
+        # one for a screen, for print or for a width keeps saying so
+        return _style_tag(css, "".join(' %s="%s"' % (k, html.escape(a[k], quote=True)) for k in ("id", "class", "media", "title") if a.get(k)))
 
-    def img(m):
-        u = m.group(3)
-        if not _is_local(u) or u.startswith("data:") or "{{" in u:
-            return m.group(0)
-        p = _resolve(base_dir, u, root)
-        return m.group(1) + m.group(2) + _data_uri(p) + m.group(2) if p else m.group(0)
-    text = re.sub(r"""(<(?:img|source|image)\b[^>]*?\b(?:src|href)=)(["'])([^"']+)\2""", img, text, flags=re.I)
+    def address(m):   # the picture, sound or film an attribute names, or the several of a srcset
+        value = next(v for v in m.groups()[3:] if v is not None)
 
-    def style_url(m):
-        u = m.group(2)
-        if not _is_local(u) or u.startswith("data:") or "{{" in u:
-            return m.group(0)
-        p = _resolve(base_dir, u, root)
-        return "url(\"" + _data_uri(p) + "\")" if p else m.group(0)
-    text = re.sub(r"""url\(\s*(["']?)([^"')]+)\1\s*\)""", style_url, text)
+        def data(u):
+            p = _find(base_dir, u, root)
+            return _data_of(p, u) if p else u
+        if m.group(2).lower().endswith("srcset"):   # "a.png 1x, b.png 2x": the word that starts each candidate
+            value = re.sub(r"([^\s,](?:\S*[^\s,])?)([^,]*)", lambda c: data(c.group(1)) + c.group(2), value)
+        else:
+            value = data(value)
+        return _with_value(m, value)
+
+    def shown(m, _=False):
+        names = re.compile("background" if m.group(1) else r"[\w:-]*\b(?:src|srcset|href|poster)", re.I)
+        return _ATTR_RE.sub(lambda a: address(a) if a.group(3) and names.fullmatch(a.group(2)) else a.group(0), m.group(0))
+
+    text = _STEPS_RE.sub(lambda m: script(m) if m.group(3) else m.group(0), text)   # one with an address does not run the words in it
+    scripts = [m.span(1) for m in re.finditer(_TAG % ("script" + _WHOLE) + r"(.*?)(?:</script\s*>|(?=<script" + _WHOLE + r")|\Z)", text, re.I | re.S)]
+    text = re.sub(_TAG % ("link" + _WHOLE), told(link), text, flags=re.I)
+    text = re.sub(_TAG % PICTURED, told(shown), text, flags=re.I)
+    text = _inline_urls(text, base_dir, root)
     # photos dropped into image slots live in a file beside the page: carry them inside the one file
     slots = base_dir / ".studio-image-slots.state.json"
     if "image-slot" in text and slots.is_file():
         tag = "<script>window.__studioImageSlots = %s;</script>" % read_text(slots).replace("</", "<\\/")
         text = re.sub(r"<head[^>]*>", lambda m: m.group(0) + "\n" + tag, text, count=1, flags=re.I)
-    return text
+    return studio_text.declare(text)   # the file is made as UTF-8: a page that named another encoding now names this one
 
 
 def deck_notes(text):
@@ -947,7 +1138,8 @@ def deck_notes(text):
 
 
 def _pptx_image_bytes(project, src):
-    """The bytes of an image the page showed: a data: address, or a file of a project served at /p/<project>/…."""
+    """The bytes of an image the page showed: a data: address, or a file of its own project, served at /p/<project>/…. A picture of another
+    project that a page names isn't in the page's own picture either."""
     import base64
     if src.startswith("data:"):
         head, _, data = src.partition(",")
@@ -956,7 +1148,8 @@ def _pptx_image_bytes(project, src):
     if not m:
         return None
     try:
-        return safe_path(unquote(m.group(1)), "/".join(unquote(p) for p in m.group(2).split("/"))).read_bytes()
+        f = safe_path(unquote(m.group(1)), "/".join(unquote(p) for p in m.group(2).split("/")))
+        return f.read_bytes() if project_root(project).resolve() in f.parents else None
     except (StudioError, OSError):
         return None
 
@@ -1442,6 +1635,47 @@ def _move_sections_locked(project, old_rel, new_rel, copy):
         save_json(f, meta)
 
 
+def change_comments(project, put, gone):
+    """What one window of the editor did with the comments: `put` holds the new ones, and of those it had already the parts it changed; `gone`
+    the ids of those it deleted. Another window may have changed the list since this one read it, or renamed a page: what this one did
+    not touch stays, a comment stays with its page, and one that was deleted stays so."""
+    import studio_ai
+    with _lock:
+        there = load_comments(project)
+        for c in put if isinstance(put, list) else []:
+            if not isinstance(c, dict) or not c.get("id"):
+                continue
+            old = next((x for x in there if x["id"] == c["id"]), None)
+            if old is not None:
+                had = [r for r in old.get("replies") or [] if isinstance(r, dict)]
+                both = had + [r for r in c.get("replies") or [] if isinstance(r, dict) and r not in had]   # one reply in each window
+                old.update(c, file=old.get("file"), **({"replies": sorted(both, key=lambda r: r.get("created") or 0)} if both else {}))
+            elif c.get("file"):   # new; a part of one that is not here was changed after another window had deleted it
+                there.append(dict(c, file=studio_ai.name_now(project_root(project), c["file"])))
+        there = [c for c in there if c["id"] not in (gone if isinstance(gone, list) else [])]
+        save_json(comments_file(project), there)
+    return there
+
+
+def _move_page_notes(project, old_rel, new_rel):
+    """A renamed page's (or folder's) comments and review status go with it: both are kept under the page's path."""
+    def moved(path):
+        return new_rel + path[len(old_rel):] if path == old_rel or path.startswith(old_rel + "/") else path
+    with _lock:
+        comments = load_json(comments_file(project), [])
+        if isinstance(comments, list):
+            on = [c for c in comments if isinstance(c, dict) and isinstance(c.get("file"), str) and moved(c["file"]) != c["file"]]
+            for c in on:
+                c["file"] = moved(c["file"])
+            if on:
+                save_json(comments_file(project), comments)
+        reviews = load_json(reviews_file(project), {})
+        if isinstance(reviews, dict) and any(moved(k) != k for k in reviews):
+            kept = {k: v for k, v in reviews.items() if moved(k) == k}   # one left at the new name by an older page: the moved one wins
+            kept.update({moved(k): v for k, v in reviews.items() if moved(k) != k})
+            save_json(reviews_file(project), kept)
+
+
 def _fill_ds(ds_root, target, text, base):
     """Copy into a project's _ds folder what a new page needs from the design system and the
     folder lacks (older Claude Design projects carry only the CSS and fonts). Never overwrites."""
@@ -1481,6 +1715,7 @@ def new_design(project, name, from_ds=None, from_path=None, kind=None):
         text, src_dir = studio_kinds.starter(kind, STARTER_PAGE, project_root(ds) if ds else None)[1], None
     else:
         text, src_dir = studio_kinds.letter_page(STARTER_PAGE, project_root(ds) if ds else None), None
+    text = studio_text.declare(text)   # a new page is UTF-8, even when the template it is made from is not
     text = re.sub(r'(@template\s+name=")[^"]*(")', lambda m: m.group(1) + name.replace('"', "'") + m.group(2), text, count=1)
     plain = (from_path and not str(from_path).endswith(".dc.html")) or (not from_path and studio_kinds.is_html_only(kind))
     fname = name + (".html" if plain else ".dc.html")   # a plain .html template stays plain
@@ -1875,6 +2110,26 @@ maxlength="12" placeholder="CODE" aria-label="Pairing code" required><button>Ope
 # an address.
 PAGE_MAY = {"GET": {"research"}, "POST": {"report", "storage", "writestate", "complete"}}
 
+# What can stand ahead of a page's <head>
+_AHEAD = re.compile(r"[\s\ufeff]+|<!--(?:[^-]|-(?!->))*-->|<\?[^>]*>|<!doctype[^>]*>|<html\b[^>]*>|<head\b[^>]*>", re.I)
+
+
+def page_top(text):
+    """Where the studio's script goes in a page: after its <head>, or else after its doctype. Ahead of that, a browser takes the page for a
+    very old one and lays it out in another way than it does outside the studio. A "<head>" further down is none: it is in a script, say."""
+    at = top = 0
+    while True:
+        m = _AHEAD.match(text, at)
+        if not m:
+            return top
+        at = m.end()
+        what = m.group(0)[:9].lower()
+        if what.startswith("<head"):
+            return at
+        if what == "<!doctype":
+            top = at
+
+
 # What a tab shows when it is led to the studio and the browser doesn't vouch for a click: a PDF's link does that (its
 # viewer says nothing of the click), and so can another website's script. A click here opens the address.
 LINK_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
@@ -1921,7 +2176,8 @@ class Handler(BaseHTTPRequestHandler):
             if not idx.exists():
                 raise StudioError("no index.html here", 404)
             p = idx
-        self.send_bytes(p.read_bytes(), guess_mime(p))
+        ctype, body = studio_text.served(guess_mime(p), p.read_bytes())   # a page in windows-1252 is sent as that
+        self.send_bytes(body, ctype)
 
     def body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -1930,7 +2186,10 @@ class Handler(BaseHTTPRequestHandler):
             raise StudioError("request too large", 413)
         raw = self.rfile.read(n) if n else b"{}"
         try:
-            return json.loads(raw.decode("utf-8"))
+            text = raw.decode("utf-8")
+            if "\\ud" in text:   # half of a letter, as when a page's text is cut in the middle of an emoji: no file could hold it
+                text = json.dumps(json.loads(text), ensure_ascii=False).encode("utf-8", "replace").decode("utf-8")
+            return json.loads(text)
         except ValueError:
             raise StudioError("bad JSON")
 
@@ -2104,8 +2363,8 @@ class Handler(BaseHTTPRequestHandler):
                 text = version_text(project, rel_of(project, p), q["v"][0]) if q.get("v") else read_text(p)
                 tag = ('<script data-studio-injected src="/app/host-shim.js" data-project="%s" data-page="%s"></script>'
                        % (html.escape(project, quote=True), html.escape(rel, quote=True)))
-                m = re.search(r"<head\b[^>]*>", text, re.I)
-                text = text[:m.end()] + tag + text[m.end():] if m else tag + text
+                at = page_top(text)
+                text = text[:at] + tag + text[at:]
                 return self.send_bytes(text.encode("utf-8"), "text/html; charset=utf-8")
             return self.send_file(p)
         if not path.startswith("/api/"):
@@ -2153,7 +2412,7 @@ class Handler(BaseHTTPRequestHandler):
         if api == "diff":
             return self.send_json({"diff": diff(q.get("project"), q.get("path"), q.get("id"))})
         if api == "comments":
-            return self.send_json({"comments": load_json(comments_file(q.get("project")), [])})
+            return self.send_json({"comments": load_comments(q.get("project"))})
         if api == "instructions":
             return self.send_json({"text": studio_ai.read_instructions(project_root(q.get("project")))})
         if api == "feedback":
@@ -2273,7 +2532,7 @@ class Handler(BaseHTTPRequestHandler):
             file_path(q.get("project"), rel)
             with tempfile.TemporaryDirectory(prefix="ds-el-") as tmp:
                 out = studio_render.element_image(SETTINGS, SETTINGS["_port"], q.get("project"), rel, q.get("css", "body"),
-                                                  q.get("w", 800), q.get("h", 600), Path(tmp) / "el.png")
+                                                  q.get("w", 800), q.get("h", 600), Path(tmp) / "el.png", own=q.get("own", ""), window=q.get("window", 0))
                 data = out.read_bytes()
             name = (re.sub(r"[^\w -]+", "", q.get("name") or "") or "element").strip()[:60]
             return self.send_bytes(data, "image/png", filename=name + ".png")
@@ -2347,9 +2606,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(write_prop_defaults(project, rel, b.get("values")))
         if api == "editmode":
             return self.send_json(write_editmode(project, rel, b.get("edits")))
-        if api == "comments":
-            save_json(comments_file(project), b.get("comments") or [])
-            return self.send_json({"ok": True})
+        if api == "comments":   # the whole list, as windows sent it up to v0.1.2: it would undo what newer windows wrote since
+            raise StudioError("Nothing was saved: this window is older than the studio's update. Reload it (F5 on a PC), then do it again.", 409)
+        if api == "comments/change":   # an address of its own: at the other one, a studio still running from before the update would write an empty list
+            return self.send_json({"ok": True, "comments": change_comments(project, b.get("put"), b.get("gone"))})
         if api == "ai":
             hooks = {
                 "snapshot": lambda r, label: snapshot(project, r, label),
@@ -2636,7 +2896,7 @@ def main():
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--projects", metavar="DIR",
                     help="a sandbox: serve this projects folder; settings are not saved and the desktop launcher ignores it")
-    ap.add_argument("--engine", help="AI engine for this run only (auto, claude-code, api, queue)")
+    ap.add_argument("--engine", help="AI engine for this run only (auto, claude-code, api, queue, codex, own-llm)")
     a = ap.parse_args()
     if a.projects:
         SETTINGS["_projects_dir"] = str(Path(a.projects).resolve())

@@ -63,7 +63,7 @@
     ultramarine: [82, 98, 178], cerulean: [92, 160, 206], indigo: [58, 66, 112], night: [54, 62, 104], sepia: [108, 82, 62],
     umber: [96, 76, 60], 'warm dark': [70, 56, 48], 'shadow violet': [150, 140, 182], ink: [58, 52, 50], cream: [246, 232, 206],
   };
-  const BRAND = { brand blue: '--brand', accent: '--accent', ecru: '--ecru', gray: '--gray-medium' };
+  const BRAND = { 'brand blue': '--brand', accent: '--accent', ecru: '--ecru', gray: '--gray-medium' };
   function hexToRgb(h) { h = h.replace('#', '').trim(); if (h.length === 3) h = h.split('').map(c => c + c).join(''); const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
   function pigment(name) {
     if (Array.isArray(name)) return name;
@@ -71,7 +71,7 @@
     if (BRAND[k]) {
       const v = getComputedStyle(document.documentElement).getPropertyValue(BRAND[k]).trim();
       if (/^#[0-9a-f]{3,6}$/i.test(v)) return hexToRgb(v);
-      return { brand blue: [0, 118, 191], accent: [229, 179, 104], ecru: [227, 220, 205], gray: [128, 130, 132] }[k];
+      return { 'brand blue': [0, 118, 191], accent: [229, 179, 104], ecru: [227, 220, 205], gray: [128, 130, 132] }[k];
     }
     if (PIGMENTS[k]) return PIGMENTS[k];
     if (/^#[0-9a-f]{3,6}$/i.test(k)) return hexToRgb(k);

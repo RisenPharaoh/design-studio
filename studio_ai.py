@@ -3,7 +3,7 @@
 A project has chats, like Claude Design. Every message the owner sends is written to
 <project>/.studio/requests/<id>.json and <id>.md first, so there is always a record of what
 was asked. A message can carry context: the open page, the selected element, comments and
-attached files (uploaded into the project). One of three engines then acts on it:
+attached files (uploaded into the project). One of five engines then acts on it:
 
   claude-code  Claude Code headless (`claude -p`) in the project folder, briefed as the
                project's design assistant (prompts/assistant.md), continuing the chat's own
@@ -35,6 +35,7 @@ from pathlib import Path
 
 import studio_brand
 import studio_engines
+import studio_text
 
 JOBS = {}
 ENGINES = ("claude-code", "api", "queue", "codex", "own-llm")
@@ -127,7 +128,7 @@ def engine_status(settings, fresh=False):
             missing = "found only an old Claude Code from npm: update it with npm install -g @anthropic-ai/claude-code@latest"
         api_ok, api_note = _api_ready()
         st = {
-            "claude-code": {"available": bool(exe and signed), "path": str(exe) if exe else "",
+            "claude-code": {"available": bool(exe and signed), "old": bool(version and version < NEEDED), "path": str(exe) if exe else "",
                             "note": ("ready" if signed else "found, not signed in: sign in once") + about if exe else missing,
                             "signIn": ('"%s" auth login' % exe) if exe and not signed else ""},
             "api": {"available": api_ok, "note": api_note},
@@ -450,7 +451,7 @@ def _save_request(root, req):
 
 
 def start(settings, project, root, body, hooks=None):
-    """A new chat message. hooks: snapshot(rel, label), snapshot_content(rel, text, label), after_change(rel)."""
+    """A new chat message. hooks: snapshot(rel, label), snapshot_content(rel, the bytes a file had, label), after_change(rel)."""
     root = Path(root)
     hooks = hooks or {}
     st = engine_status(settings)
@@ -513,13 +514,13 @@ _project_locks_guard = threading.Lock()
 def _one_at_a_time(target, settings, root, req, job, rules, hooks):
     """One message at a time per project: a second one waits, so each sees the first one's result and
     keeps its own earlier versions (and continues the same conversation)."""
-    key = str(Path(root).resolve()).lower()
     with _project_locks_guard:
-        lock = _project_locks.setdefault(key, threading.Lock())
+        lock = _project_locks.setdefault(_key(root), threading.Lock())
     if not lock.acquire(blocking=False):
         _log(job, "Waiting for Claude to finish the previous message in this project…")
         lock.acquire()
     try:
+        _catch_up(root, req)
         target(settings, root, req, job, rules, hooks)
     except Exception as e:  # noqa: BLE001 - never leave a message "running"
         _finish(root, req, job, False, "Error: %s" % e)
@@ -634,7 +635,64 @@ def steps_of(log):
     return [{"what": w, "n": n} for w, n in out[:12]]
 
 
+_moves = []   # (the project's folder, when, the old name, the new one) of what was renamed since the studio started, for _catch_up
+
+
+def _key(root):
+    return str(Path(root).resolve()).lower()
+
+
+def _moved(path, old_rel, new_rel):
+    """A path in the project after the file, or a folder around it, was renamed."""
+    return new_rel + path[len(old_rel):] if isinstance(path, str) and (path == old_rel or path.startswith(old_rel + "/")) else path
+
+
+def name_now(root, rel):
+    """The name a file has now, when somebody asks for it by one it had before it (or a folder around it) was renamed."""
+    for folder, _, old_rel, new_rel in list(_moves):
+        if folder == _key(root) and _moved(rel, old_rel, new_rel) != rel and not (Path(root) / rel).exists():
+            rel = _moved(rel, old_rel, new_rel)
+    return rel
+
+
+def _move_request(root, req, old_rel, new_rel):
+    """A message takes the new name of its page and of the files attached to it, also in the text an AI has yet to read."""
+    names = [req.get("path")] + (req.get("attachments") or [])
+    now = [_moved(n, old_rel, new_rel) for n in names]
+    if now == names:
+        return False
+    req["path"], req["attachments"] = now[0], now[1:]
+    f = Path(root) / ".studio" / "requests" / (req["id"] + ".md")
+    if req.get("status") == "pending" and f.is_file():
+        text = f.read_text(encoding="utf-8")
+        for a, b in zip(names, now):
+            if a != b:
+                text = text.replace("`%s`" % a, "`%s`" % b)
+        f.write_text(text, encoding="utf-8")
+    return True
+
+
+def _catch_up(root, req, *before):
+    """What the owner renamed since this message was sent, or since the last look, is not the AI's doing: the message and the lists of the
+    files as they were before it (path: anything) take the new names."""
+    since, req["looked"] = req.get("looked") or req.get("created") or 0, time.time()
+    for folder, when, old_rel, new_rel in list(_moves):
+        if folder == _key(root) and since < when:
+            _move_request(root, req, old_rel, new_rel)
+            for files in before:
+                for p in [p for p in files if _moved(p, old_rel, new_rel) != p]:
+                    files[_moved(p, old_rel, new_rel)] = files.pop(p)
+
+
+def _tell(req, text):
+    """Something about a file that the owner is to be told, in the reply (see _finish)."""
+    req.setdefault("notes", []).append(text)
+
+
 def _finish(root, req, job, ok, result):
+    notes = req.pop("notes", None)
+    if notes:
+        result = ((result or "").rstrip() + "\n\n" + "\n".join("- " + n for n in notes)).strip()
     with _jobs_lock:
         job["state"] = "done" if ok else "error"
         job["result"] = result
@@ -646,6 +704,8 @@ def _finish(root, req, job, ok, result):
     req["steps"] = steps_of(log)   # the reply's step line, and its details when opened
     notes = [x for x in log[:-60] if x in (job.get("notes") or ())]   # what the owner should know stays, however long the log
     req["log"] = notes + log[len(notes) - 60:]
+    _catch_up(root, req)
+    req.pop("looked", None)
     _save_request(root, req)
 
 
@@ -685,8 +745,25 @@ def _files_now(root):
     return out
 
 
+def _tell_encoding(req, rel, before, after):
+    """Claude Code and Codex write a file themselves, and what they do with a page that is not UTF-8 is up to them: one may read it
+    as UTF-8 and save it so, and every letter it could not read is lost in the new file. The studio cannot stop that. It keeps
+    the old file (Undo brings it back) and says so."""
+    was, was_how = studio_text.decode(before)
+    now, now_how = studio_text.decode(after)
+    lost = now.count("\ufffd") - was.count("\ufffd")
+    if lost > 0:
+        _tell(req, "%s: %d letter%s now show%s as \ufffd. %s could not be read when the file was saved again. The file as it was is kept: "
+                   "Undo brings it back." % ((rel, 1, "", "s", "It") if lost == 1 else (rel, lost, "s", "", "They")))
+    elif was_how.codec != now_how.codec and not any(n.startswith(rel + " ") for n in req.get("notes") or []):   # the studio's own change has said so
+        _tell(req, "%s was saved in %s and is now in %s. If it names its encoding itself (a charset line), check that it still says the right one."
+                   % (rel, was_how.label, now_how.label))
+
+
 def _record_changes(root, req, before_text, before_files, hooks):
     """Compare the project with how it was; keep old versions in History; list what changed."""
+    if req.get("engine") != "queue":   # for one of those move_requests has done it, in its files
+        _catch_up(root, req, before_text, before_files)
     now = _files_now(root)
     changed = []
     label = {"codex": "Before Codex: ", "own-llm": "Before local LLM: "}.get(req.get("engine"), "Before Claude: ") + req["instruction"][:80]
@@ -699,16 +776,18 @@ def _record_changes(root, req, before_text, before_files, hooks):
             kept = queued and rel == req.get("path")
             if old is not None:
                 try:
-                    if (root / rel).read_bytes() == old[1]:
+                    now_bytes = (root / rel).read_bytes()
+                    if now_bytes == old[1]:
                         continue
                 except OSError:
                     continue
                 if hooks.get("snapshot_content"):
                     try:
-                        hooks["snapshot_content"](rel, old[1].decode("utf-8", "replace"), label)
+                        hooks["snapshot_content"](rel, old[1], label)   # the bytes it had, so Undo gives back every letter
                         kept = True
                     except Exception:  # noqa: BLE001
                         pass
+                _tell_encoding(req, rel, old[1], now_bytes)
             changed.append({"path": rel, "kind": "changed", "kept": kept})
     gone = sorted(set(before_files) - set(now))
     if gone:
@@ -787,9 +866,8 @@ def _stamp_html(p, rec):
     """A comment near the top of a page saying which engine and model made or changed it; a new line when a different
     one changes it later, so the history stays readable in the file. Never in the visible page or the print."""
     try:
-        raw = p.read_bytes()
-        text = raw.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+        text, layout = studio_text.sniff(p.read_bytes())   # the page as it is written, in whatever encoding that is
+    except OSError:
         return
     lines = re.findall(r'<!-- made-by: engine="([^"]*)" model="([^"]*)"[^>]*-->', text)
     if lines and lines[-1] == (rec["engine"], _attr(rec["model"])):
@@ -808,9 +886,14 @@ def _stamp_html(p, rec):
         text = text[:doctype.end()] + nl + comment + text[doctype.end():]
     else:
         text = comment + nl + text
+    if layout.strays:
+        return   # the whole file would become UTF-8 with this line (studio_text.py, rule 5): that waits for a change of its own
+    try:
+        data = studio_text.put(text, layout)   # its own encoding and byte order mark; nothing else of it changes
+    except UnicodeEncodeError:
+        return   # a name in the comment that this encoding has no place for: the page goes without one
     tmp = p.with_name(p.name + ".studio-tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    tmp.write_bytes(data)
     _replace(tmp, p)
 
 
@@ -841,16 +924,47 @@ def stamp_authors(root, req, changed):
 
 
 def move_author(root, old_rel, new_rel, copy=False):
-    """A file renamed (or duplicated) in the studio keeps its record."""
+    """A file renamed (or duplicated) in the studio keeps its record, and so do the files of a folder."""
     with _authors_lock:
         data = load_authors(root)
-        if old_rel not in data:
+        on = [p for p in data if _moved(p, old_rel, new_rel) != p]
+        if not on:
             return
-        data[new_rel] = data[old_rel] if copy else data.pop(old_rel)
+        for p in on:
+            data[_moved(p, old_rel, new_rel)] = data[p] if copy else data.pop(p)
         f = authors_file(root)
         tmp = f.with_name(f.name + "." + uuid.uuid4().hex[:6] + ".studio-tmp")
         tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
         _replace(tmp, f)
+
+
+def move_requests(root, old_rel, new_rel):
+    """The chat's messages about a renamed page (or about the pages of a renamed folder) go with it: what they open is the page
+    under the name it has now. One that is being answered takes the name when it ends (_catch_up)."""
+    root = Path(root)
+    _moves.append((_key(root), time.time(), old_rel, new_rel))
+    for f in (root / ".studio" / "requests").glob("*.json"):
+        waits = f.name.endswith(".files.json")   # the project's files when a message was sent that waits for Claude in the desktop app
+        try:
+            raw = f.read_text(encoding="utf-8")
+            data = json.loads(raw) if waits or old_rel in raw else None
+            if not isinstance(data, dict):
+                continue
+            if waits:
+                now = {_moved(p, old_rel, new_rel): m for p, m in data.items()}
+                if now != data:
+                    f.write_text(json.dumps(now), encoding="utf-8")
+                continue
+            with _jobs_lock:
+                if JOBS.get(data.get("id"), {}).get("state") == "running":
+                    continue
+            made = [c for c in data.get("changed") or [] if isinstance(c, dict) and c.get("kind") != "deleted" and _moved(c.get("path"), old_rel, new_rel) != c.get("path")]
+            for c in made:
+                c["path"] = _moved(c["path"], old_rel, new_rel)
+            if _move_request(root, data, old_rel, new_rel) or made:
+                _save_request(root, data)
+        except (OSError, ValueError):
+            continue
 
 
 def _who(rec):
@@ -902,8 +1016,8 @@ def authors_view(root, paths=None):
         recs = data.get(rel) or []
         if not recs and re.search(r"\.html?$", rel, re.I):
             try:
-                with open(root / rel, "r", encoding="utf-8", errors="replace") as f:
-                    recs = _comment_records(f.read(6000))
+                with open(root / rel, "rb") as f:
+                    recs = _comment_records(studio_text.sniff(f.read(12000))[0][:6000])   # the made-by lines are near the top, in any encoding
             except OSError:
                 recs = []
         if recs:
@@ -1339,7 +1453,7 @@ def _read_rules(rules, limit=60000):
     parts, total = [], 0
     for p in rules:
         try:
-            t = p.read_text(encoding="utf-8", errors="replace")
+            t = studio_text.read(p)
         except OSError:
             continue
         t = t[: max(0, limit - total)]
@@ -1383,12 +1497,12 @@ def _run_api(settings, root, req, job, rules, hooks):
             content.append({"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                                             "data": base64.b64encode(p.read_bytes()).decode()}})
         elif ext in TEXT_EXT:
-            content.append({"type": "text", "text": "<file path=\"%s\">\n%s\n</file>" % (a, p.read_text(encoding="utf-8", errors="replace")[:100000])})
+            content.append({"type": "text", "text": "<file path=\"%s\">\n%s\n</file>" % (a, studio_text.read(p)[:100000])})
     text = md
     if req.get("path"):
         p = _inside(root, req["path"])
         if p and p.is_file():
-            text += "\n\n## The open page as it is now (`%s`)\n\n<file>\n%s\n</file>\n" % (req["path"], p.read_text(encoding="utf-8", errors="replace"))
+            text += "\n\n## The open page as it is now (`%s`)\n\n<file>\n%s\n</file>\n" % (req["path"], studio_text.read(p))
     content.append({"type": "text", "text": text})
     history = _chat_history(root, req)
     params = dict(
@@ -1412,7 +1526,7 @@ def _run_api(settings, root, req, job, rules, hooks):
         if msg.stop_reason == "max_tokens":
             raise RuntimeError("The answer was cut off (max_tokens). Try a smaller request.")
         data = json.loads(next((b.text for b in msg.content if b.type == "text"), "{}"))
-        _apply_edits(root, data)
+        _apply_edits(root, data, req)
         _record_changes(root, req, before_text, before_files, hooks)
         update_chat(root, req["chat"], turns=(get_chat(root, req["chat"]) or {}).get("turns", 0) + 1)
         _finish(root, req, job, True, data.get("reply") or "Done.")
@@ -1442,28 +1556,34 @@ def _chat_history(root, req):
     return history
 
 
-def _apply_edits(root, data):
-    """An answer's edits and new files (API_SCHEMA's form), all checked before any file is written."""
-    pending = {}
+def _apply_edits(root, data, req=None):
+    """An answer's edits and new files (API_SCHEMA's form), all checked before any file is written. A file keeps its own
+    encoding and line ends (studio_text.py); what that means for a letter it has no place for goes into the reply (`req`)."""
+    pending, was = {}, {}
     for i, ed in enumerate(data.get("edits") or [], 1):
         p = _inside(root, ed.get("path", ""))
         if not p or not p.is_file():
             raise RuntimeError("Edit %d names a file that does not exist: %s" % (i, ed.get("path")))
-        cur = pending.get(p, p.read_text(encoding="utf-8"))
-        if cur.count(ed.get("old", "")) != 1 or not ed.get("old"):
+        if p not in pending:
+            was[p] = p.read_bytes()
+            pending[p] = studio_text.decode(was[p])[0]
+        old = studio_text.lf(ed.get("old") or "")
+        if not old or pending[p].count(old) != 1:
             raise RuntimeError("Edit %d could not be applied; nothing was changed." % i)
-        pending[p] = cur.replace(ed["old"], ed.get("new", ""), 1)
+        pending[p] = pending[p].replace(old, studio_text.lf(ed.get("new") or ""), 1)
     for nf in data.get("new_files") or []:
         p = _inside(root, nf.get("path", ""))
         if not p or p.exists():
             raise RuntimeError("Cannot create %s (outside the project, or it exists)." % nf.get("path"))
         pending[p] = nf.get("content", "")
-    for p, t in pending.items():
+    made = {p: studio_text.to_bytes(t, was.get(p), p.relative_to(root.resolve()).as_posix()) for p, t in pending.items()}
+    for p, (blob, told) in made.items():
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".studio-tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(t)
+        tmp.write_bytes(blob)
         os.replace(tmp, p)
+        if told and req is not None:
+            _tell(req, told)
 
 
 # ---------------------------------------------------------------- own-llm engine: the owner's model on this PC
@@ -1581,7 +1701,7 @@ def _llm_tool(ctx, name, args):
             return "%s is a picture, which cannot be read as text." % rel, [], None
         if ext not in TEXT_EXT:
             return "%s is not a text file." % rel, [], None
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        lines = studio_text.read(p).splitlines(keepends=True)
         start = max(1, int(args.get("start_line") or 1))
         out, size, end = [], 0, start - 1
         for line in lines[start - 1:]:
@@ -1599,8 +1719,8 @@ def _llm_tool(ctx, name, args):
         if name == "edit_file":
             if not p.is_file():
                 return "There is no file %s to edit; use write_file to make a new one." % rel, [], None
-            old, new = str(args.get("old") or ""), str(args.get("new") if args.get("new") is not None else "")
-            cur = p.read_text(encoding="utf-8", errors="replace")
+            old, new = studio_text.lf(str(args.get("old") or "")), studio_text.lf(str(args.get("new") if args.get("new") is not None else ""))
+            cur = studio_text.read(p)
             n = cur.count(old) if old else 0
             if n != 1:
                 return ("`old` was not found in %s: read the file again and copy the text exactly." % rel if n == 0 else
@@ -1612,12 +1732,14 @@ def _llm_tool(ctx, name, args):
                 return "That is too long for one file.", [], None
             verb = "Replaced" if p.exists() else "Created"
         p.parent.mkdir(parents=True, exist_ok=True)
+        blob, told = studio_text.to_bytes(text, p.read_bytes() if p.is_file() else None, rel)   # a file keeps its own encoding and line ends
         tmp = p.with_name(p.name + ".studio-tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        tmp.write_bytes(blob)
         _replace(tmp, p)
         ctx["wrote"] = True
-        return "%s %s (%d lines)." % (verb, rel, text.count("\n") + 1), [], None
+        if told:   # the model hears it, and the owner reads it in the reply
+            _tell(req, told)
+        return "%s %s (%d lines)." % (verb, rel, text.count("\n") + 1) + (" " + told if told else ""), [], None
     if name == "render_page":
         if not re.search(r"\.html?$", rel, re.I) or not p.is_file():
             return "render_page needs an HTML page of the project.", [], None
@@ -1698,7 +1820,7 @@ def _run_own_llm(settings, root, req, job, rules, hooks):
         text += "\n\n" + NO_WEB + " Say so in your reply, and do not invent facts, names, prices or addresses.\n"
     pics = []
     if page and page.is_file():
-        body = page.read_text(encoding="utf-8", errors="replace")
+        body = studio_text.read(page)
         if len(body) <= 40000:
             text += "\n\n## The open page as it is now (`%s`)\n\n<file>\n%s\n</file>\n" % (rel, body)
         else:
@@ -1756,7 +1878,7 @@ def _run_own_llm(settings, root, req, job, rules, hooks):
                 if data is None:
                     _log(job, "The answer was not JSON, so it is shown as the reply and no file was changed.")
                     data = {"reply": content}
-                _apply_edits(root, data)
+                _apply_edits(root, data, req)
                 reply = str(data.get("reply") or "").strip()
                 break
             if not calls:
