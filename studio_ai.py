@@ -1,6 +1,6 @@
 """AI engines for Design Studio: the project chat with Claude.
 
-A project has chats, like Claude Design. Every message the owner sends is written to
+A project has chats. Every message the owner sends is written to
 <project>/.studio/requests/<id>.json and <id>.md first, so there is always a record of what
 was asked. A message can carry context: the open page, the selected element, comments and
 attached files (uploaded into the project). One of five engines then acts on it:
@@ -309,7 +309,7 @@ def add_feedback(root, rid, rating, reasons=(), note=""):
         raise ValueError("rating must be good or bad")
     f = feedback_file(root)
     try:
-        data = json.loads(f.read_text(encoding="utf-8"))
+        data = studio_text.read_json(f)
         if not isinstance(data, list):
             data = []
     except (OSError, ValueError):
@@ -324,7 +324,7 @@ def add_feedback(root, rid, rating, reasons=(), note=""):
 
 def feedback_of(root):
     try:
-        data = json.loads(feedback_file(root).read_text(encoding="utf-8"))
+        data = studio_text.read_json(feedback_file(root))
         return {d["id"]: d for d in data if isinstance(d, dict) and d.get("id")}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
@@ -372,7 +372,7 @@ def _request_markdown(req, root, rules, chat):
                 folder = ""
         if folder:
             lines.insert(6 if req.get("kind") else 5, studio_skills.request_line(req["skill"], folder))
-    # the owner's standing instructions for this project (Claude Design's "Custom Instructions"), and what the
+    # the owner's standing rules for this project ("Project rules"), and what the
     # owner's feedback on earlier replies taught (thumbs up or down with a reason)
     standing = read_instructions(root)
     if standing:
@@ -615,7 +615,7 @@ STEP_WORDS = (("Read", "Reading"), ("Edit", "Editing"), ("MultiEdit", "Editing")
 
 
 def steps_of(log):
-    """What Claude did, in a line, as Claude Design shows above a reply: "Reading ×4, Editing, Checking the picture".
+    """What Claude did, in a line shown above a reply: "Reading ×4, Editing, Checking the picture".
     From the job's log: tool calls ("→ Read path") and the studio's own check step."""
     words = dict(STEP_WORDS)
     out = []
@@ -833,7 +833,7 @@ def authors_file(root):
 
 def load_authors(root):
     try:
-        data = json.loads(authors_file(root).read_text(encoding="utf-8"))
+        data = studio_text.read_json(authors_file(root))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -975,7 +975,7 @@ def _who(rec):
 def origin_of(root):
     """What a file with no record came from: a project imported from Claude Design, or one made here."""
     try:
-        meta = json.loads((Path(root) / ".studio" / "project.json").read_text(encoding="utf-8"))
+        meta = studio_text.read_json(Path(root) / ".studio" / "project.json")
     except (OSError, ValueError):
         meta = {}
     return "Unknown" if isinstance(meta, dict) and meta.get("created") else "From Claude Design"
@@ -1035,19 +1035,19 @@ def settle_queue(root, hooks=None):
         rid = f.name[:-len(".files.json")]
         rf = d / (rid + ".json")
         try:
-            req = json.loads(rf.read_text(encoding="utf-8"))
+            req = studio_text.read_json(rf)
         except (OSError, ValueError):
             continue
         if req.get("status") not in ("done", "error", "cancelled"):
             continue
         if req.get("status") != "cancelled" and not req.get("changed"):
             try:
-                before = json.loads(f.read_text(encoding="utf-8"))
+                before = studio_text.read_json(f)
             except (OSError, ValueError):
                 before = {}
             _record_changes(root, req, {}, before, hooks or {})
             try:   # read it again: Claude may have improved its reply while the project was being compared
-                fresh = json.loads(rf.read_text(encoding="utf-8"))
+                fresh = studio_text.read_json(rf)
             except (OSError, ValueError):
                 fresh = req
             fresh["changed"] = req["changed"]
@@ -1286,7 +1286,7 @@ def _run_agent(settings, root, req, job, rules, hooks, agent):
                 _log(job, "Pictured the open page for %s." % who)
             except Exception as e:  # noqa: BLE001
                 _log(job, "Could not picture the page: %s" % e)
-        # A research report needs the web, as in Claude Design; every other message works on the project's files only.
+        # A research report needs the web; every other message works on the project's files only.
         extra = ("WebSearch", "WebFetch") if req.get("kind") == "research" else ()
         prompt = ("New message from the owner in this project's chat. Read %s.md and do what it asks:"
                   " answer, change or make files in this project folder as needed." % rq
@@ -1384,7 +1384,7 @@ def _run_agent(settings, root, req, job, rules, hooks, agent):
             if job.get("stopping") or _files_now(root) == before_check:
                 break   # nothing changed in this check: what Claude last saw is what the owner gets
         try:
-            saved = json.loads((root / (rq + ".json")).read_text(encoding="utf-8"))
+            saved = studio_text.read_json(root / (rq + ".json"))
             if saved.get("result") and not reply.strip():
                 reply = saved["result"]
         except (OSError, ValueError):
@@ -1547,7 +1547,7 @@ def _chat_history(root, req):
     history = []
     for f in sorted((Path(root) / ".studio" / "requests").glob("*.json")):
         try:
-            r = json.loads(f.read_text(encoding="utf-8"))
+            r = studio_text.read_json(f)
         except ValueError:
             continue
         if r.get("chat") == req["chat"] and r["id"] != req["id"] and r.get("status") == "done":

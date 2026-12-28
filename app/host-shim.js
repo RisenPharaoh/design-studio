@@ -21,7 +21,7 @@
   }
 
   // ── Errors on the page (script errors, files that failed to load, console.error): kept for Claude's check step and
-  //    shown in the studio with a "Send to Claude" button, as Claude Design does.
+  //    shown in the studio with an "Ask Claude to fix these" button.
   var errs = [];
   window.__studioErrors = errs;
   var tellErr = null;
@@ -60,6 +60,13 @@
   // dialog over the canvas every time; hold it back and let the studio's Print / PDF button print.
   var realPrint = window.print.bind(window);
   window.__studioRealPrint = realPrint;
+  // What the studio does before a page is printed (see ownSheets) comes after what the page does itself then: it may show all of its slides.
+  // One that waits for the paper itself changes too late for that. (Two of the studio's own components draw their last picture then, which changes no place.)
+  var onPaper = false, atPrint = null, listen = window.addEventListener, mediaOf = window.matchMedia;
+  function printLast() { if (atPrint) { window.removeEventListener('beforeprint', atPrint); listen.call(window, 'beforeprint', atPrint); } }
+  window.addEventListener = function (type) { var done = listen.apply(this, arguments); if (type === 'beforeprint') printLast(); return done; };
+  window.matchMedia = function (query) { if (/print/.test(query) && !/(anim-stage|watercolor-kit)\.js/.test(new Error().stack)) onPaper = true; return mediaOf.apply(this, arguments); };
+  listen.call(window, 'load', printLast);
   window.print = function () {
     try { window.parent.postMessage({ type: '__studio_print_held' }, '*'); } catch (e) { /* not in the studio */ }
   };
@@ -562,7 +569,7 @@
         var meta = document.createElement('meta');
         meta.name = 'studio-measure';
         var errors = errs.map(function (x) { return x.kind + ': ' + x.message + (x.where && x.message.indexOf(x.where) < 0 ? ' (' + x.where + ')' : ''); });
-        meta.content = JSON.stringify({ pages: pages, window: window.innerWidth, hooks: measureHooks(), checks: checks, errors: errors });
+        meta.content = JSON.stringify({ pages: pages, high: document.documentElement.scrollHeight, window: window.innerWidth, hooks: measureHooks(), checks: checks, errors: errors });
         document.head.appendChild(meta);
         reportBack(meta);
       }, document.querySelector('three-d-stage') ? 2500 : 0);
@@ -698,6 +705,41 @@
     });
     around(el).forEach(function (n) { watch.observe(n, { attributes: true, attributeFilter: ['style', 'class'] }); });
   }
+  // All around the part that is alone is hidden. What it holds itself shows unless the page hides it: a menu that is closed, the
+  // scene of an animation that is over (it lay over the last one)
+  var ALONE = 'body *:not([data-studio-show]):not([data-studio-show] *){visibility:hidden!important}[data-studio-show]{visibility:visible!important}#__studio_layer{display:none!important}';
+  function layers(list) {   // of a CSS list: the commas in brackets part nothing
+    for (var out = [], deep = 0, from = 0, i = 0; i <= list.length; i++) {
+      if (list[i] === '(') deep++; else if (list[i] === ')') deep--;
+      else if (i === list.length || (list[i] === ',' && !deep)) { out.push(list.slice(from, i).trim()); from = i + 1; }
+    }
+    return out;
+  }
+  function alpha(c) { var m = /(?:\/ |^rgba\(.*, ?)([\d.]+)\)$/.exec(c); return m ? parseFloat(m[1]) : c === 'transparent' ? 0 : 1; }   // how much a color covers
+  // What lies behind an element, as CSS declarations: the colors and gradients of what it is drawn in, down to the first color that
+  // covers, each where it is around the element. (A picture from a file comes as large as its box: how it is cut there is not taken over.)
+  function behind(el) {
+    var image = [], place = [], size = [], repeat = [], blend = [], base = 'transparent', at = el.getBoundingClientRect(), k = (wide(el) || at.width) / (at.width || 1);
+    around(el).concat(document.documentElement).some(function (n) {
+      var cs = getComputedStyle(n), c = cs.backgroundColor, a = alpha(c), r = n.getBoundingClientRect(), x = (r.left - at.left) * k, y = (r.top - at.top) * k;
+      var nth = function (list, i) { var all = layers(list); return all[i % all.length]; };
+      if (cs.backgroundImage !== 'none') layers(cs.backgroundImage).forEach(function (one, i, all) {
+        var s = nth(cs.backgroundSize, i).split(' '), p = nth(cs.backgroundPosition, i).split(' '), z = drawn(n, r) * k, box = [r.width * k, r.height * k];   // (z: how large a px of that box is in the picture)
+        var tile = /gradient\(/.test(one) && s[0] !== 'cover' && s[0] !== 'contain' && s.some(function (v) { return v !== 'auto' && v !== '100%'; });   // a pattern: dots, lines
+        var part = [s[0], s[1] || 'auto'].map(function (v, side) { return tile && /px$/.test(v) ? parseFloat(v) * z : tile && /%$/.test(v) ? parseFloat(v) / 100 * box[side] : box[side]; });
+        image.push(one);
+        place.push([x, y].map(function (from, side) { var v = parseFloat(p[side]) || 0; return from + (tile ? /%$/.test(p[side]) ? v / 100 * (box[side] - part[side]) : v * z : 0) + 'px'; }).join(' '));
+        size.push(part[0] + 'px ' + part[1] + 'px');
+        repeat.push(tile ? nth(cs.backgroundRepeat, i) : 'no-repeat');
+        blend.push(i === all.length - 1 && !a ? 'normal' : nth(cs.backgroundBlendMode, i));
+      });
+      if (a === 1) base = c;
+      else if (a) { image.push('linear-gradient(' + c + ',' + c + ')'); place.push('0 0'); size.push('100% 100%'); repeat.push('no-repeat'); blend.push('normal'); }
+      return a === 1;
+    });
+    return 'background-color:' + base + '!important;' + (image.length ? 'background-image:' + image.join(',') + '!important;background-position:' + place.join(',') + '!important;background-size:' +
+      size.join(',') + '!important;background-repeat:' + repeat.join(',') + '!important;background-blend-mode:' + blend.join(',') + '!important;' : 'background-image:none!important;');
+  }
   // ?only=N: show page N alone at the top left (for slide export); ?present=1 is driven by the studio
   var shown = [];   // the page that is alone now and its first part, each with the style attribute it came with
   function isolate(i, fit) {
@@ -714,9 +756,7 @@
     var was = { high: ownBox(pg)[1], parts: places(pg) };
     st = document.createElement('style');
     st.id = '__studio_isolate';
-    st.textContent = 'html,body{margin:0!important;overflow:hidden!important;background:' + (fit ? '#111' : '#fff') + '!important}' +
-      'body *{visibility:hidden!important}[data-studio-show],[data-studio-show] *{visibility:visible!important}' +
-      '#__studio_layer{display:none!important}';
+    st.textContent = 'html,body{margin:0!important;overflow:hidden!important;background:' + (fit ? '#111' : '#fff') + '!important}' + ALONE;
     document.head.appendChild(st);
     shown = [pg, first].filter(Boolean).map(function (e) { return [e, e.getAttribute('style') || '']; });
     // a page drawn inside a component (a flowing doc-page's sheet): the component shows, and the sheet is made
@@ -787,8 +827,8 @@
       if (kind === 'table-cell') put(target, 'align-content:' + ({ middle: 'center', bottom: 'end' }[getComputedStyle(target).verticalAlign] || 'start'));
       put(target, 'box-sizing:border-box;width:' + own[0] + 'px;min-width:0;max-width:none;padding:' + own.slice(2).join('px ') + 'px');
       var st = document.createElement('style');
-      st.textContent = 'html,body{margin:0!important;overflow:hidden!important;background:transparent!important}body *{visibility:hidden!important}' +
-        '[data-studio-show],[data-studio-show] *{visibility:visible!important}#__studio_layer{display:none!important}';
+      // (on the colors it lies on: white words were white on white)
+      st.textContent = 'html,body{margin:0!important;overflow:hidden!important;background:transparent!important}html{' + behind(target) + '}' + ALONE;
       document.head.appendChild(st);
       target.setAttribute('data-studio-show', '');
       put(target, 'position:fixed;margin:0;z-index:2147483646');
@@ -817,6 +857,329 @@
   }
   function putAlone() { isolate(parseInt(params.get('only'), 10) || 0, false); document.documentElement.setAttribute('data-studio-isolated', ''); }
   if (params.get('only') != null && params.get('pptxbg') !== '1') whenSettled(putAlone);   // with ?pptxbg=1 it is done there
+  // Paper. The browser prints on Letter sheets, and a page that is made of sheets of another size was cut there: an animation lost both
+  // its sides, two of three social posts were gone. So each sheet of such a page gets paper of its own size. This is tried right before the
+  // browser prints, with the page's rules for paper. It stays only if every word and picture still lies on its sheet, if the boxes around the
+  // sheets do nothing but give them a place, and if only a few words stand beside them, which the studio names. Every other page, and
+  // one where any of this can't be told, is printed as the browser does it.
+  var PICTURE = /^(img|svg|canvas|video|iframe|object|embed)$/i, FIELD = /^(input|select|textarea|meter|progress)$/i;
+  // Does the ::before or ::after of something stick out of a sheet? 0: no, 1: a shape does, 2: words do
+  function endsOut(p) {
+    var at = p.getBoundingClientRect(), k = drawn(p, at), w = wide(p), h = high(p), most = 0;
+    [p].concat(Array.prototype.slice.call(p.querySelectorAll('*'))).forEach(function (el) {
+      ['::before', '::after'].forEach(function (end) {
+        var cs = getComputedStyle(el, end);
+        if (cs.position !== 'absolute' || !endShows(el, end)) return;
+        for (var box = el; box.parentElement && getComputedStyle(box).position === 'static' && getComputedStyle(box).transform === 'none';) box = box.parentElement;   // what its place counts from
+        var r = box.getBoundingClientRect(), x = (r.left - at.left) / k + box.clientLeft + (parseFloat(cs.left) || 0), y = (r.top - at.top) / k + box.clientTop + (parseFloat(cs.top) || 0), more = 3 + parseFloat(cs.fontSize) / 4;
+        if (x < -more || y < -more || x + (parseFloat(cs.width) || 0) > w + more || y + (parseFloat(cs.height) || 0) > h + more) most = Math.max(most, /[^"'\s]/.test(cs.content) ? 2 : 1);
+      });
+    });
+    return most;
+  }
+  function shapesOut(p) {
+    var at = p.getBoundingClientRect();
+    return p.scrollWidth > wide(p) + 1 || p.scrollHeight > high(p) + 1 || Array.prototype.some.call(p.querySelectorAll('*'), function (el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (r.left < at.left - .1 || r.top < at.top - .1 || r.right > at.right + .1 || r.bottom > at.bottom + .1); });
+  }
+  // The words and pictures on a sheet: is it to be seen, does it lie on the sheet (the box of a word is higher than its letters)
+  function inked(p) {
+    var at = p.getBoundingClientRect(), k = drawn(p, at), w = wide(p), h = high(p), out = [], range = document.createRange();
+    for (var walk = document.createTreeWalker(p, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT), n; (n = walk.nextNode());) {
+      var word = n.nodeType === 3;
+      if (word ? !/\S/.test(n.data) : !PICTURE.test(n.nodeName) && !FIELD.test(n.nodeName)) continue;
+      if (word) range.selectNodeContents(n);
+      var r = (word ? range : n).getBoundingClientRect(), more = 3 + (word ? parseFloat(getComputedStyle(n.parentElement).fontSize) / 4 : 0);
+      out.push({ by: n.parentElement, box: r, seen: r.width > 0 && r.height > 0,
+        on: (r.left - at.left) / k >= -more && (r.top - at.top) / k >= -more && (r.right - at.left) / k <= w + more && (r.bottom - at.top) / k <= h + more });
+    }
+    return out;
+  }
+  // The browser takes a PDF nine seconds into the page. An effect that has ended by then has not always been drawn to its end: words that
+  // fade in were missing now and then
+  if (params.get('print') === '1') listen.call(window, 'beforeprint', function () {
+    document.getAnimations().forEach(function (a) { try { if (a.timeline === document.timeline && a.effect.getComputedTiming().endTime <= 9000) a.finish(); } catch (e) { /* one without an end */ } });
+  });
+  // Where each box on a sheet lies, from its corner
+  function boxes(p) {
+    var at = p.getBoundingClientRect(), k = drawn(p, at);
+    return Array.prototype.map.call(p.querySelectorAll('*'), function (el) { var r = el.getBoundingClientRect(); return r.width || r.height ? [r.left - at.left, r.top - at.top, r.right - at.left, r.bottom - at.top].map(function (v) { return v / k; }) : null; });
+  }
+  function alike(a, b) { return a.length === b.length && a.every(function (r, i) { return !r || !b[i] ? !r && !b[i] : r.every(function (v, side) { return Math.abs(v - b[i][side]) < 4; }); }); }
+  // Does the page say itself how it is printed: the size of its paper, its margins, or what stands in them
+  function namesPaper() {
+    var found = false, look = function (rules) {
+      Array.prototype.forEach.call(rules || [], function (r) {
+        if (r.type === 6) found = found || /[{;\s]size\s*:|@(top|bottom|left|right)-/.test(r.cssText) || ['Top', 'Right', 'Bottom', 'Left'].some(function (s) { return parseFloat(r.style['margin' + s]) > 0; });
+        try { look(r.styleSheet ? r.styleSheet.cssRules : r.cssRules); } catch (e) { /* from another site: it can't be read */ }
+      });
+    };
+    look(Array.prototype.map.call(document.styleSheets, function (s) { return { styleSheet: s }; }));
+    return found;
+  }
+  // Has it a height of its own: in px (in and vh come as px), or a share of a box that has one
+  function tall(el) {
+    var h = el && el.computedStyleMap().get('height');
+    return !el || h.unit === 'px' || (h.unit === 'percent' && (/^(absolute|fixed)$/.test(getComputedStyle(el).position) || tall(el.parentElement)));
+  }
+  // A sheet has a height of its own. A box that is as high as its words make it is a column of a website, and one that has grown past
+  // its least height or its shape is a document that flows
+  function isSheet(el) {
+    var cs = getComputedStyle(el), css = el.computedStyleMap(), auto = function (k) { return String(css.get(k)) === 'auto'; }, least = css.get('min-height'), shape = /([\d.]+) \/ ([\d.]+)/.exec(cs.aspectRatio);
+    if (el === document.body || el.getRootNode() !== document) return false;
+    if (auto('height') && least.unit === 'px' && least.value > 0) return high(el) <= least.value + 1;
+    return tall(el) || (/^(absolute|fixed)$/.test(cs.position) && !auto('top') && !auto('bottom')) || (!!shape && high(el) <= wide(el) * shape[2] / shape[1] + 2) || el.hasAttribute('data-screen-label');   // (named as a screen, as the email starting page is)
+  }
+  // The sheets of this page, the boxes they are in and what stands beside them. Or null: then it is printed as the browser does it
+  function sheetsOf() {
+    var sheets = studioPages().filter(function (p) { return !hidden(p); }), wraps = [document.body], beside = [];   // (one that is not shown gets no empty sheet)
+    if (!sheets.length || !sheets.every(isSheet) || namesPaper() || onPaper) return null;
+    if (sheets.length > 1 && sheets.every(function (p) { return wide(p) * high(p) < 200000; })) return null;   // cards or labels, laid out to be cut
+    if (sheets.some(function (p) { return Math.max(wide(p), high(p)) > 19200; })) return null;   // 200 in: some programs show no longer paper
+    var ink = sheets.map(inked);
+    // Words or pictures over its edge would be cut off with the paper, and one that scrolls would show less than its window does
+    if (sheets.some(function (p, i) {
+      var cs = getComputedStyle(p), flows = /auto|scroll/;
+      if (numbered(cs)) return true;
+      if ((flows.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 2) || (flows.test(cs.overflowX) && p.scrollWidth > p.clientWidth + 2)) return true;
+      return cs.overflowY === 'visible' && (endsOut(p) === 2 || ink[i].some(function (n) {
+        return n.seen && !n.on && n.box.right + window.scrollX > 2 && n.box.bottom + window.scrollY > 2 && !hidden(n.by) && seen(n.by, null, n.box);
+      }));
+    })) return null;
+    var rtl = getComputedStyle(sheets[0].parentElement).direction === 'rtl', at = sheets.map(function (p) { return p.getBoundingClientRect(); });
+    if (at.some(function (r, i) {   // the order they have in the file is not the one they have on the page
+      var b = i ? at[i - 1] : null;
+      return b && (r.bottom <= b.top + 1 || (r.top < b.bottom - 1 && (rtl ? r.left >= b.right - 1 : r.right <= b.left + 1)));
+    })) return null;
+    sheets.forEach(function (p) { for (var a = p.parentElement; a && a !== document.body; a = a.parentElement) if (wraps.indexOf(a) < 0) wraps.push(a); });
+    wraps.forEach(function (box) {
+      Array.prototype.forEach.call(box.childNodes, function (n) {
+        if (n.nodeType === 3 ? !/\S/.test(n.data) : n.nodeType !== 1 || wraps.indexOf(n) >= 0 || sheets.indexOf(n) >= 0 || /^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(n.tagName) || n.id === '__studio_layer') return;
+        // a running header or footer (its place is fixed, and there is nothing in it to press) is printed on every sheet
+        if (n.nodeType === 1 && getComputedStyle(n).position === 'fixed' && !n.matches('a, button') && !n.querySelector('a, button, input, select, textarea')) return;
+        beside.push(n);
+      });
+    });
+    return { sheets: sheets, ink: ink, wraps: wraps, beside: beside };
+  }
+  function paints(cs) { return cs.backgroundImage !== 'none' || alpha(cs.backgroundColor) > 0 || ['Top', 'Right', 'Bottom', 'Left'].some(function (s) { return parseFloat(cs['border' + s + 'Width']) > 0; }); }
+  // Is there more to see in what stands beside the sheets than words: a picture, a chart, a code, a colored box? What there is to press (a
+  // menu, the bar with the print button, a question about cookies) may have a color and small icons
+  function moreThanWords(n) {
+    var press = 'a[href], button, input, select, textarea, [role="button"], [onclick]', bar = n.matches(press) || !!n.querySelector(press);
+    return [n].concat(Array.prototype.slice.call(n.querySelectorAll('*'))).some(function (el) {
+      var r = el.getBoundingClientRect(), cs = getComputedStyle(el), least = Math.min(r.width, r.height), most = Math.max(r.width, r.height);
+      if (least <= 3 || hidden(el)) return false;   // (a line)
+      if (el.localName.indexOf('-') > 0 && !/\S/.test(el.textContent)) return true;   // of a component nothing is known
+      if (PICTURE.test(el.nodeName) || /url\(/.test(cs.backgroundImage)) return !bar || most > 48;
+      if (bar && (el.closest(press) || el.querySelector(press))) return false;
+      return (paints(cs) && (!bar || least > 8)) || (!bar && (endShows(el, '::before') || endShows(el, '::after')));
+    });
+  }
+  // Does it lie on a sheet (a title over a poster, a stamp over an invoice), or is it as large as one (a title slide with a name of its own)?
+  // Then it belongs to them. (What stays in the window, with something to press, lies over whatever is there.)
+  function belongs(n, sheets) {
+    var range = document.createRange(), at = sheets.map(function (p) { return p.getBoundingClientRect(); }), least = Math.min.apply(null, at.map(function (r) { return r.width * r.height; }));
+    if (n.nodeType === 1 && getComputedStyle(n).position === 'fixed') return false;
+    range.selectNodeContents(n);
+    var r = n.nodeType === 1 ? n.getBoundingClientRect() : range.getBoundingClientRect();
+    if (r.width * r.height > least / 3) return true;
+    for (var walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT), t = n.nodeType === 3 ? n : walk.nextNode(); t; t = walk.nextNode()) {
+      if (!/\S/.test(t.data) || (t.parentElement && hidden(t.parentElement))) continue;
+      range.selectNodeContents(t); r = range.getBoundingClientRect();
+      if (r.width && at.some(function (s) { return Math.min(r.right, s.right) - Math.max(r.left, s.left) > 3 && Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top) > 3; })) return true;
+    }
+    return false;
+  }
+  // Does the ::before or ::after of a box show something
+  function endShows(box, end) {
+    var cs = getComputedStyle(box, end);
+    if (/^(none|normal)$/.test(cs.content) || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    return /[^"'\s]/.test(cs.content) || (parseFloat(cs.width) > 8 && parseFloat(cs.height) > 8 && paints(cs));
+  }
+  function words(s) {   // (also those that the style sheet writes, and what is typed in a field)
+    return s.beside.map(function (n) {
+      if (n.nodeType === 3) return n.data;
+      if (hidden(n)) return '';
+      return [n.innerText].concat([n].concat(Array.prototype.slice.call(n.querySelectorAll('*'))).map(function (el) {
+        if (hidden(el)) return '';
+        var typed = /^(input|textarea)$/i.test(el.nodeName) && !/^(checkbox|radio|hidden|button|submit|reset|range|color|file|image)$/.test(el.type) ? el.value : '';
+        return ['::before', '::after'].map(function (end) { var said = endShows(el, end) && /^"(.*)"$/.exec(getComputedStyle(el, end).content); return said ? said[1] : ''; }).concat(typed).join(' ');
+      })).join(' ');
+    }).join(' ').replace(/\s+/g, ' ').trim();
+  }
+  // The boxes around the sheets are taken away on paper. So all they may say is where the sheets stand, what color the desk has, and what is
+  // handed down to all in them. With anything else (a frame, a filter, a counter, a container that rules go by) they have to stay
+  var PLACE = new RegExp('^(align|animation|aspect-ratio|background|(-webkit-)?border-.*radius|block-size|bottom|box-(shadow|sizing)|clear|column|cursor|display|flex|float|gap|grid|height|inline-size|inset|justify|left|' +
+    'margin|max|min|order$|overflow|overscroll|padding|perspective-origin|place|position$|resize|right|rotate|row-gap|scale|scroll|(-webkit-)?tap|text-size-adjust|top|touch-action|transform|transition|translate|unicode-bidi|(-webkit-)?user-select|vertical-align|width|will-change|z-index|zoom)');
+  function numbered(cs) { return cs.display === 'list-item' && (cs.listStyleType !== 'none' || cs.listStyleImage !== 'none'); }   // (its number stands beside it)
+  function onlyPlaces(box) {
+    var probe = document.createElement('studio-probe'), own = getComputedStyle(box), plain = getComputedStyle(probe);
+    if (box.shadowRoot || (box.localName.indexOf('-') > 0 && window.customElements.get(box.localName))) return false;
+    box.appendChild(probe);   // it has what is handed down, and nothing else
+    var fine = Array.prototype.every.call(own, function (k) { return PLACE.test(k) || own.getPropertyValue(k) === plain.getPropertyValue(k); });
+    probe.remove();
+    return fine && !/\binset\b/.test(own.boxShadow) && own.columnRuleStyle === 'none' && !numbered(own);
+  }
+  // Would more be left out than a few words: a photo that the sheets lie on, a frame around them, a picture beside them, a text
+  function tooMuch(s) {
+    var letters = function (t) { return (t || '').replace(/\s/g, '').length; }, all = function (sel) { return s.sheets.every(function (p) { return p.matches(sel); }); };
+    if (s.sheets.some(function (p) { return around(p).some(function (box) { return s.wraps.indexOf(box) < 0; }); })) return true;   // it lies in the boxes of a component
+    if (s.wraps.concat(document.documentElement).some(function (box) {
+      var cs = getComputedStyle(box), stays = box === document.body || box === document.documentElement;
+      return /url\(/.test(cs.backgroundImage) || (stays ? ['Top', 'Right', 'Bottom', 'Left'].some(function (e) { return parseFloat(cs['border' + e + 'Width']) > 0; }) : !onlyPlaces(box)) ||
+        ['::before', '::after'].some(function (end) { return endShows(box, end) && !(box === document.body && getComputedStyle(box, end).position === 'fixed'); });   // (that is printed on every sheet)
+    })) return true;
+    if (s.beside.some(function (n) { return (n.nodeType === 1 && (hidden(n) ? false : moreThanWords(n) || belongs(n, s.sheets))) || (n.nodeType === 3 && belongs(n, s.sheets)); })) return true;
+    // A few labels and the legal line, when their author named the sheets as screens or stages; no more than is on them, when a class
+    // says "page" or "slide"; next to nothing beside a box that only has the size of a sheet
+    return letters(words(s)) > (all('[data-dc-page], [data-screen-label], [data-om-exportable-video-with-duration-secs], phone-frame, watercolor-painting') ? 200
+      : all('.page, .slide, browser-window, [class$="-page"], [class$="-sheet"]') ? Math.min(200, Math.max(60, letters(s.sheets.map(function (p) { return p.innerText; }).join('')))) : 60);
+  }
+  // The color that lies behind a sheet: that of the box it is in (the page's own ground is printed by the browser). '': none, null: it is more
+  // than one color, and something of it shows through
+  function ground(p) {
+    var cs = getComputedStyle(p), up = around(p), at = up.indexOf(document.body);
+    var under = (at < 0 ? up : up.slice(0, at)).map(function (n) { return getComputedStyle(n); }).filter(function (c) { return c.backgroundImage !== 'none' || alpha(c.backgroundColor) > 0; })[0];
+    if (!under || alpha(cs.backgroundColor) === 1) return '';
+    if (alpha(cs.backgroundColor) === 0 && under.backgroundImage === 'none' && alpha(under.backgroundColor) === 1) return under.backgroundColor;
+    var image = cs.backgroundImage, covers = image !== 'none' && ((cs.backgroundSize === 'auto' && !/rgba\(|\/ |url\(/.test(image)) || (/cover$/.test(cs.backgroundSize) && /\.jpe?g["')?#]/i.test(image)));   // (a photo has no holes)
+    return covers ? '' : null;
+  }
+  var undo = [], leftOut = '';   // while a page is printed on sheets of its own: what puts it back as it was, and the words that are not printed
+  function takeOff() { undo.splice(0).reverse().forEach(function (f) { f(); }); }
+  // On paper a page gets the layout of a narrow window, and what goes by the size of the window goes by the paper. The sheets shall look as
+  // they do here: rules for some widths, and sizes in vw and vh, stay as they are now. And the rules for paper count at once, to see what
+  // they do. Returns what gives them back to the paper, or null when a size can't be held.
+  function likePaper() {
+    var then = [], held = true, w = window.innerWidth, h = window.innerHeight, UNIT = /(-?[\d.]+)(?:[sld]?v([wh])|v(min|max))\b/g, ANY = /\dv[wh]\b|\d[sld]v[wh]\b|\dvm(in|ax)\b/;
+    var media = function (m) {
+      var was = m && m.mediaText;
+      if (!was) return;
+      var paper = layers(was).filter(function (q) { return !/^(only )?(screen|speech)\b|^not (all|print)\b|prefers-color-scheme: ?dark/.test(q); })   // (paper is light)
+        .map(function (q) { return q.replace(/^(only )?print\b|^not screen\b/, 'all').replace(/\(prefers-color-scheme: ?light\)/, '(min-width: 0px)'); }).join(',') || 'not all';
+      var here = window.matchMedia(paper).matches, goes = /width|height|orientation|ratio/.test(paper) && !/prefers|hover|pointer/.test(paper);
+      if (paper === was && !goes) return;
+      undo.push(function () { m.mediaText = was; });
+      then.push(function () { m.mediaText = !goes ? was : here ? was + ',print' : 'not all'; });
+      m.mediaText = paper;
+    };
+    var units = function (style) {   // one by one: a rule that is written back as a whole can lose what goes by a var()
+      if (!style || !ANY.test(style.cssText)) return;
+      Array.prototype.slice.call(style).forEach(function (k) {
+        var v = style.getPropertyValue(k), rank = style.getPropertyPriority(k), px = /url\(|["']/.test(v) ? v : v.replace(UNIT, function (all, n, side, end) { return n * (side === 'w' ? w : side === 'h' ? h : Math[end](w, h)) / 100 + 'px'; });
+        if (px === v) return;
+        undo.push(function () { style.setProperty(k, v, rank); });
+        style.setProperty(k, px, rank);
+      });
+      if (ANY.test(style.cssText.replace(/url\([^)]*\)|"[^"]*"/g, ''))) held = false;
+    };
+    var look = function (of) {
+      media(of.media);
+      units(of.style);
+      try { Array.prototype.forEach.call((of.styleSheet || of).cssRules || [], look); } catch (e) { /* from another site: it can't be read */ }
+    };
+    Array.prototype.forEach.call(document.styleSheets, look);
+    Array.prototype.forEach.call(document.adoptedStyleSheets || [], look);
+    document.querySelectorAll('[style*="vw"],[style*="vh"],[style*="vm"]').forEach(function (el) {
+      var was = el.getAttribute('style');
+      undo.push(function () { el.setAttribute('style', was); });
+      units(el.style);
+    });
+    return held ? function () { then.forEach(function (f) { f(); }); } : null;
+  }
+  function putOn(s) {
+    var css = '', st = document.createElement('style');
+    var whole = function (px) { return Math.ceil(px * 0.75 - 0.01) / 0.75; };   // a PDF counts in whole points: a sheet of half a point more showed a thin line at its foot
+    var mark = function (el, name, value) { el.setAttribute(name, value); undo.push(function () { el.removeAttribute(name); }); };
+    if (s.beside.reduce(function (sum, n) { return sum + (n.nodeType === 3 ? n.data : n.innerText || '').length; }, 0) > 3000) return false;   // a website, with something of the size of a sheet
+    var unseen = s.beside.reduce(function (all, n) { return n.nodeType === 1 ? all.concat(n, Array.prototype.slice.call(n.querySelectorAll('*'))) : all; }, []).filter(hidden);
+    var was = s.sheets.map(function (p) { return [wide(p), high(p)]; }), sizes = was.map(function (size) { return size.map(whole); }), done = likePaper();
+    if (!done) return false;
+    // Some pages show more on paper: all of their slides, or a footer. Or their sheets have another size there
+    if (studioPages().some(function (p) { return s.sheets.indexOf(p) < 0 && !hidden(p); }) || !unseen.every(hidden) || tooMuch(s) ||
+        s.sheets.some(function (p, i) { return hidden(p) || Math.abs(wide(p) - was[i][0]) > 2 || Math.abs(high(p) - was[i][1]) > 2; })) return false;
+    var grounds = s.sheets.map(ground), said = words(s), before = s.sheets.map(boxes), tops = s.sheets.map(atItsTop);
+    if (grounds.indexOf(null) >= 0) return false;
+    s.sheets.forEach(function (p, i) {
+      var cs = getComputedStyle(p), w = sizes[i][0], h = sizes[i][1], clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible';
+      var show = { inline: 'block', 'inline-block': 'block', 'inline-flex': 'flex', 'inline-grid': 'grid' }[cs.display] || cs.display;
+      if (show === 'block' && !clips) show = 'flow-root';   // or the margin of its first words would push it down, onto the next sheet
+      css += '@page studio' + i + '{size:' + w + 'px ' + h + 'px;margin:0}[data-studio-sheet="' + i + '"]{page:studio' + i + ';display:' + show + '!important;' +
+        (/^(absolute|fixed|sticky)$/.test(cs.position) ? 'position:relative!important;' : '') +
+        'inset:auto!important;float:none!important;transform:none!important;translate:none!important;rotate:none!important;scale:none!important;zoom:1!important;transition:none!important;' +
+        'box-sizing:border-box!important;width:' + w + 'px!important;height:' + h + 'px!important;min-width:0!important;max-width:none!important;min-height:0!important;' +
+        'max-height:none!important;margin:0!important;break-inside:avoid!important;box-shadow:' +
+        ((cs.boxShadow !== 'none' && layers(cs.boxShadow).filter(function (one) { return /\binset\b/.test(one); }).join(',')) || 'none') + '!important;' +   // (a frame that is drawn inside)
+        'contain:size!important;' +   // in one piece: a circle over its foot was drawn as if it ended there
+        // It ends at its edge: a hair over its foot made one more sheet, a shape over its right edge made the browser print all of it smaller,
+        // and one over its top came out on the sheet before. (With round corners only when it has to: they would cut what is in them)
+        (!clips && (!/[1-9]/.test(cs.borderRadius) || shapesOut(p) || endsOut(p)) ? 'overflow:clip!important;' : '') +
+        (grounds[i] ? 'background-color:' + grounds[i] + '!important;' : '') + '}';
+      mark(p, 'data-studio-sheet', i);
+    });
+    s.wraps.forEach(function (box) { if (box !== document.body) mark(box, 'data-studio-wrap', ''); });
+    s.beside.forEach(function (n) {
+      if (n.nodeType === 1) {   // (a drawing that only holds gradients and clips for others has to stay, without a size, or they are gone)
+        mark(n, n.querySelector('linearGradient, radialGradient, pattern, clipPath, mask, filter, marker, symbol') ? 'data-studio-defs' : 'data-studio-off', '');
+        return;
+      }
+      var text = n.data;   // words of their own between the sheets (no box around them: it would count as one more part)
+      n.data = ''; undo.push(function () { n.data = text; });
+    });
+    st.id = '__studio_sheets';
+    st.textContent = css + 'html,body{display:block!important;margin:0!important;padding:0!important;border:0!important;width:auto!important;height:auto!important;' +
+      'min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;overflow:visible!important;zoom:1!important;transform:none!important}' +
+      '[data-studio-wrap]{display:contents!important;zoom:1!important}[data-studio-off]{display:none!important}' +
+      ['::before', '::after'].filter(function (end) { return !endShows(document.body, end); }).map(function (end) { return 'body' + end + ','; }).join('') +
+      '[data-studio-wrap]::before,[data-studio-wrap]::after{content:none!important}' +   // (one after the last sheet made an empty one)
+      '[data-studio-defs]{display:block!important;position:absolute!important;top:0!important;left:0!important;width:0!important;height:0!important;margin:0!important;padding:0!important;border:0!important;overflow:hidden!important}';
+    document.head.appendChild(st); undo.push(function () { st.remove(); });
+    var more = s.sheets.map(function (p, i) {   // the margin of its first words lay outside of the sheet, and would push them down in it
+      var first = tops[i], low = first ? below(p, first) : 0;
+      if (Math.abs(low) < 0.5) return '';
+      mark(first, 'data-studio-top', i);
+      return '[data-studio-top="' + i + '"]{margin-top:' + ((parseFloat(getComputedStyle(first).marginTop) || 0) - low) + 'px!important}';
+    }).join('');
+    if (more) st.textContent += more;
+    // Do the sheets lie under one another now, with nothing between them, each at the edge? Does each box on them lie where it did, and each word
+    // and picture on its sheet? (One that does not was cut off on the screen too.)
+    var down = 0, edge = document.documentElement.clientWidth;
+    if (!s.sheets.every(function (p, i) {
+      var r = p.getBoundingClientRect(), top = r.top + window.scrollY - down, left = r.left + window.scrollX;
+      down += sizes[i][1];
+      return Math.abs(top) < 1.5 && (Math.abs(left) < 1.5 || Math.abs(left + r.width - edge) < 1.5) && Math.abs(r.width - sizes[i][0]) < 1.5 && Math.abs(r.height - sizes[i][1]) < 1.5 &&
+        alike(before[i], boxes(p)) && inked(p).every(function (n, k) { return !n.seen || n.on || (s.ink[i][k].seen && !s.ink[i][k].on); });
+    })) return false;
+    done(); st.media = 'print';
+    leftOut = said;
+    return true;
+  }
+  // The studio watches the page for changes. These are none: they are gone again, or not on the screen
+  function quietly(f) { return function () { window.__studioQuiet = true; try { f(); } finally { Promise.resolve().then(function () { window.__studioQuiet = false; }); } }; }
+  var ownSheets = quietly(function () {
+    takeOff(); leftOut = '';
+    var s = null, still = document.createElement('style'), x = window.scrollX, y = window.scrollY;
+    var runs = document.getAnimations(), at = runs.map(function (a) { return a.currentTime; });
+    try { s = sheetsOf(); } catch (e) { /* as the browser does it */ }
+    if (!s) return;
+    // or a slide that shows on paper would only be on its way when it is looked at, and a scroll bar that came for a moment could stay
+    still.textContent = '*,*::before,*::after{transition:none!important}html{overflow:hidden!important;color-scheme:light!important}';   // (paper is light)
+    document.head.appendChild(still);
+    try { if (!putOn(s)) takeOff(); } catch (e) { takeOff(); }
+    if (document.documentElement.offsetWidth >= 0) still.remove();   // (asking for its width lays the page out as it was, before anything may move again)
+    window.scrollTo({ left: x, top: y, behavior: 'instant' });
+    // An effect that is off on paper would begin anew
+    document.getAnimations().forEach(function (a) {
+      if (!a.animationName || runs.indexOf(a) >= 0) return;
+      var i = runs.findIndex(function (r) { return r.animationName === a.animationName && r.effect.target === a.effect.target && r.effect.pseudoElement === a.effect.pseudoElement; });
+      try { if (i >= 0) a.currentTime = at[i]; else a.finish(); } catch (e) { /* one without an end */ }
+    });
+  });
+  atPrint = ownSheets; printLast();   // of a PDF, and of the print dialog
+  window.__studioPrintLast = printLast;
+  window.addEventListener('afterprint', quietly(takeOff));
+  window.__studioLeftOut = function () { return leftOut; };   // the words that were not printed: the studio says it
+  window.__studioBeside = function () { ownSheets(); quietly(takeOff)(); return leftOut; };   // or will not be in the PDF
   // Slide decks (deck-stage, and Claude Design's deck starter) post {slideIndexChanged} to their own window on every
   // change: pass it on to the studio, which shows the slide's speaker notes and keeps the presenter view in step.
   window.addEventListener('message', function (e) {
@@ -841,7 +1204,8 @@
     var isDeck = function () { return !!document.querySelector('deck-stage'); };
     var cur = 0, total = 0;
     var go = function (n) { if (isDeck()) return; total = isolate(n, true); cur = Math.max(0, Math.min(total - 1, n)); try { window.parent.postMessage({ type: '__studio_present_at', index: cur, total: total }, '*'); } catch (e) { /* alone */ } };
-    whenSettled(function () { go(0); });
+    var play = function () { if (window.__animStage) window.__animStage.play(); };
+    whenSettled(function () { go(0); play(); });
     window.addEventListener('message', function (e) { if (e.data && e.data.type === '__studio_present_go') go(e.data.index); });
     window.addEventListener('resize', function () { go(cur); });
     document.addEventListener('keydown', function (e) {

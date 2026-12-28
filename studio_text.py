@@ -21,7 +21,9 @@ the one it uses most). A letter the file's encoding has no place for, a check ma
 nor turned into a "?": the file is written as UTF-8 instead, the line in it that names the encoding is changed to say so, and
 the person is told. Undo brings the old file back. Standard library only."""
 import codecs
+import json
 import re
+import time
 from collections import namedtuple
 
 # How the bytes of a file become letters, and back: its byte order mark, its codec, the name a browser knows the encoding by,
@@ -227,3 +229,15 @@ def served(ctype, body):
     except UnicodeDecodeError:
         layout = sniff(body)[1]
     return (ctype, body.decode("utf-8", "studio-stray").encode("utf-8")) if layout.strays else (ctype.replace("charset=utf-8", "charset=" + layout.label), body)
+
+
+def read_json(path):
+    """One of the studio's own records (a chat's messages, comments, a history). Windows does not let a file be read for a moment
+    while another thread puts a new one in its place. That is waited for, so a record is never taken for one that is missing."""
+    for i in range(20):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)

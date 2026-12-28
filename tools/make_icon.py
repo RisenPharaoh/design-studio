@@ -1,7 +1,8 @@
 """Draws Design Studio's icon (app/studio.ico) with the standard library only.
 
-A dark rounded tile with a white page on it, a blue selection frame around part of the
-page and a small pointer: "select what you want to change". Run once; the .ico is kept.
+A dark rounded tile with a white sheet on it, crop marks at the sheet's corners and the
+registration mark (a ring and a cross) in magenta: the look's own mark. Run once; the .ico
+and the 256 px picture (app/studio.png) are kept.
 """
 import struct
 import zlib
@@ -32,24 +33,22 @@ def pixel(u, v):
     """Colour at (u, v) in a 0..1 square, as RGBA."""
     if not rounded(u, v, 0.02, 0.02, 0.98, 0.98, 0.2):
         return (0, 0, 0, 0)
-    col = (31, 31, 30, 255)                                   # tile
-    if rounded(u, v, 0.24, 0.16, 0.70, 0.84, 0.03):            # page
-        col = (250, 249, 246, 255)
-        if 0.31 <= u <= 0.63 and (0.27 <= v <= 0.31):           # headline line
-            col = (128, 130, 132, 255)
-        if 0.31 <= u <= 0.58 and any(a <= v <= a + 0.025 for a in (0.38, 0.44, 0.50)):
-            col = (190, 190, 186, 255)
-        if 0.31 <= u <= 0.63 and 0.58 <= v <= 0.72:              # picture block
-            col = (229, 179, 104, 255)
-    # blue selection frame around the picture block
-    fx0, fy0, fx1, fy1, w = 0.27, 0.54, 0.67, 0.76, 0.035
-    if fx0 <= u <= fx1 and fy0 <= v <= fy1 and not (fx0 + w <= u <= fx1 - w and fy0 + w <= v <= fy1 - w):
-        col = (47, 111, 214, 255)
-    # pointer
-    a, b, c = (0.60, 0.62), (0.60, 0.92), (0.82, 0.80)
-    if in_triangle(u, v, a, b, c):
-        inner = in_triangle(u, v, (0.625, 0.68), (0.625, 0.86), (0.76, 0.79))
-        col = (255, 255, 255, 255) if inner else (31, 31, 30, 255)
+    col = (17, 22, 28, 255)                                   # the tile: the look's ink
+    # crop marks round a sheet: a short line beside each corner, outside it
+    sx0, sy0, sx1, sy1 = 0.24, 0.20, 0.76, 0.80
+    for cx, cy, dx, dy in ((sx0, sy0, -1, -1), (sx1, sy0, 1, -1), (sx0, sy1, -1, 1), (sx1, sy1, 1, 1)):
+        along_x = 0.045 <= (u - cx) * dx <= 0.125 and abs(v - cy) <= 0.011       # beside the corner
+        along_y = 0.045 <= (v - cy) * dy <= 0.125 and abs(u - cx) <= 0.011       # above or below it
+        if along_x or along_y:
+            col = (143, 154, 168, 255)
+    if sx0 <= u <= sx1 and sy0 <= v <= sy1:                    # the sheet
+        col = (255, 255, 255, 255)
+        # the registration mark in magenta: a ring and a cross
+        r = ((u - 0.5) ** 2 + (v - 0.5) ** 2) ** 0.5
+        ring = abs(r - 0.15) <= 0.024
+        cross = (abs(u - 0.5) <= 0.017 and abs(v - 0.5) <= 0.255) or (abs(v - 0.5) <= 0.017 and abs(u - 0.5) <= 0.215)
+        if ring or cross:
+            col = (184, 17, 91, 255)
     return col
 
 

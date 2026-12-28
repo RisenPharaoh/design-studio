@@ -4,30 +4,54 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Design Studio</title>
-<link rel="stylesheet" href="/app/studio.css">
+<script>
+// A file of the studio did not come (the PC was busy, or its network changed just then), and the window stayed empty. So the page is read
+// again, three times at most
+function missed() {
+  let n = 3;
+  if (missed.now) return;
+  missed.now = true;
+  try { n = +sessionStorage.getItem('studio.missed') || 0; sessionStorage.setItem('studio.missed', n + 1); } catch (e) { /* nothing is kept here: say it at once */ }
+  if (n < 3) setTimeout(() => location.reload(), 300 + 500 * n);
+  else addEventListener('load', () => { document.body.innerHTML = '<p style="max-width:28em;margin:20vh auto;padding:0 20px;font:17px/1.6 system-ui">A part of Design Studio did not load. Is it still running? <button style="font:inherit" onclick="location.reload()">Try again</button></p>'; });
+}
+</script>
+<link rel="stylesheet" href="/app/studio.css" onerror="missed()">
 <link rel="icon" href="/app/studio.ico">
 </head>
 <body>
+<script>try { if (localStorage.getItem('studio.theme') === 'dark') document.body.classList.add('dark'); } catch (e) { /* the saved theme: set before the first picture, so a dark studio does not flash light */ }
+if (!/^#\/p\//.test(location.hash)) document.body.classList.add('home');   // the home page at the start: the bar is the rail from the first picture</script>
 
+<!-- The first stop for the keyboard: seen only when it has the focus, it jumps over the bar (the rail at home) to the projects, or to the page. -->
+<button type="button" id="skipLink" class="skip-link">Skip to the projects</button>
+
+<!-- One bar. On the editor it runs across the top; on the home page it stands at the left as the rail (studio.css). -->
 <header id="top">
-  <button class="brand" id="homeBtn" title="All projects">Design Studio</button>
-  <button id="newDesignBtn" class="primary" title="Start a new design from a template, a blank page, or a description for Claude">＋ New design</button>
+  <button class="brand" id="homeBtn" title="All projects"><svg class="reg" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="6.2"/><path d="M12 1.5v21M1.5 12h21"/></svg><span>Design Studio</span></button>
+  <nav id="homeTabs" role="radiogroup" aria-label="Sections">
+    <button role="radio" data-tab="projects" class="on"><span>Projects</span><b class="count" data-count="projects"></b></button>
+    <button role="radio" data-tab="systems"><span>Design systems</span><b class="count" data-count="systems"></b></button>
+    <button role="radio" data-tab="templates"><span>Templates</span><b class="count" data-count="templates"></b></button>
+    <button role="radio" data-tab="settings" title="Settings: which AI engine Design Studio uses, and more"><span>Settings</span></button>
+  </nav>
+  <button id="newDesignBtn" title="Start a new page from a template, a blank page, or a description for Claude" data-ico="plus">New page</button>
   <nav id="crumbs"></nav>
   <div class="spacer"></div>
   <div id="fileActions" class="group" hidden>
-    <button id="undoBtn" title="Undo the last change to this page (Ctrl+Z)">Undo</button>
-    <button id="redoBtn" title="Redo what Undo took back (Ctrl+Y)">Redo</button>
-    <select id="reviewSel" title="Review state of this page">
+    <button id="undoBtn" title="Undo the last change to this page (Ctrl+Z)" data-ico="undo">Undo</button>
+    <button id="redoBtn" title="Redo what Undo took back (Ctrl+Y)" data-ico="redo">Redo</button>
+    <select id="reviewSel" title="Review state of this page" aria-label="Review state of this page">
       <option value="">No review</option>
       <option value="approved">Approved</option>
       <option value="needs-review">Needs review</option>
       <option value="changes-requested">Changes requested</option>
     </select>
-    <button id="openWinBtn" title="Open this page full size in its own window, to use it (a planner, a form, a tool)">Open ↗</button>
+    <button id="openWinBtn" title="Open this page full size in its own window, to use it (a planner, a form, a tool)" data-ico-after="external" data-ico-size="13">Open</button>
     <button id="presentBtn" title="Present the pages full screen (arrow keys to move, Esc to stop)">Present</button>
     <button id="printBtn" hidden>Print / PDF</button>
     <div class="menu-wrap">
-      <button id="exportBtn">Export ▾</button>
+      <button id="exportBtn" class="primary" data-ico-after="down" data-ico-size="12">Export</button>
       <div class="menu" id="exportMenu" hidden>
         <div class="menu-label">Print and documents</div>
         <button data-export="print">Print, or save as PDF…</button>
@@ -39,8 +63,8 @@
         <button data-export="pptx-edit">PowerPoint, editable text…</button>
         <button data-export="video" hidden>Video (MP4) of the animation…</button>
         <div class="menu-label">Files</div>
-        <button data-export="standalone">One HTML file (works offline except React)</button>
-        <button data-export="handoff">Handoff to Claude Code (ZIP)</button>
+        <button data-export="standalone">One HTML file (charts, 3D and React need the internet)</button>
+        <button data-export="handoff">Package for developers (ZIP)</button>
         <button data-export="zip">Whole project as ZIP</button>
         <hr>
         <button data-export="tab">Open the page in a new tab</button>
@@ -48,108 +72,111 @@
       </div>
     </div>
   </div>
-  <button id="phoneBtn" hidden title="Open Design Studio on your phone, on this Wi-Fi">Phone</button>
-  <button id="themeBtn" class="theme-btn" title="Dark or light home page" aria-label="Dark or light home page" hidden>☾</button>
-  <button id="engineBadge" class="badge" title="How Claude is reached">AI: …</button>
-  <button id="quitBtn" title="Stop Design Studio">Quit</button>
+  <div id="dirBox"><b>Projects folder</b><code id="projectsDir"></code></div>
+  <div id="topEnd">
+    <button id="engineBadge" class="badge" title="How Claude is reached">AI: …</button>
+    <button id="phoneBtn" hidden title="Open Design Studio on your phone, on this Wi-Fi">Phone</button>
+    <button id="themeBtn" class="theme-btn" title="Dark or light theme" aria-label="Dark or light theme" hidden></button>
+    <button id="quitBtn" title="Stop Design Studio">Quit</button>
+  </div>
 </header>
 
 <!-- ======================================================== home -->
 <section id="home" hidden>
-  <!-- Laid out like Claude Design's dashboard (claude.ai/design): a composer that starts a design, with its template
-       picker, then the Projects / Design systems / Templates list. -->
-  <div class="home-inner">
-    <h1 class="cd-hero">What should we create?</h1>
-
-    <div class="cd-composer" id="cdComposer">
-      <div class="cd-input">
-        <textarea id="cdPrompt" rows="2" aria-label="Describe what to create" placeholder="A 4×6 card for the Sunday brunch"></textarea>
-        <div id="cdFilesList" class="cd-files"></div>
+  <div id="homePage">
+    <header id="homeHead">
+      <div class="hh-text">
+        <h1 id="homeTitle">Your projects</h1>
+        <p id="homeSub">Open one, bring in a ZIP, or describe a new page.</p>
       </div>
-      <div class="cd-tools">
-        <button class="cd-sq" id="cdAttach" title="Attach files (they go to the new project's uploads and with the message to Claude)" aria-label="Attach">＋</button>
-            <button class="cd-sq" id="cdSketch" title="Start with a sketch: draw the layout by hand" aria-label="Sketch">✎</button>
-        <input type="file" id="cdFiles" multiple hidden>
-        <button class="cd-chip" id="cdDs" title="The design system the new design uses"><span class="cd-chip-ico" aria-hidden="true">◧</span><span class="cd-chip-txt"><small>Design system</small><b id="cdDsName">…</b></span></button>
-        <button class="cd-chip" id="cdWhere" title="A new project for it (as in Claude Design), or a page in a project you have"><span class="cd-chip-ico" aria-hidden="true">▤</span><span class="cd-chip-txt"><small>Put it in</small><b id="cdWhereName">New project</b></span></button>
-        <div class="spacer"></div>
-        <button class="cd-chip cd-model" id="cdModel" title="The Claude model that answers: click to choose (the same choice as the chat's)" aria-haspopup="menu"><span class="cd-chip-txt"><small id="cdEngineName">Claude</small><b id="cdModelName">…</b></span><span class="cd-caret" aria-hidden="true">▾</span></button>
-        <button class="cd-send" id="cdCreate" title="Create (Enter)" aria-label="Create">↑</button>
-      </div>
-      <div class="cd-tpl" id="cdTpl">
-        <div class="cd-tpl-head">
-          <span class="cd-label" id="cdTplLabel">Choose a template</span>
-          <div class="cd-src" role="tablist" aria-label="Templates or skills">
-            <button role="tab" data-src="templates" class="on" aria-selected="true" title="The design system's templates and Claude Design's kinds">Templates</button>
-            <button role="tab" data-src="skills" aria-selected="false" title="Skills from GitHub: Claude builds the design in a skill's style">Skills</button>
-          </div>
-          <button class="cd-collapse" id="cdCollapse" title="Collapse templates" aria-label="Collapse templates">⌃</button>
-          <div class="spacer"></div>
-          <span class="cd-chosen muted small" id="cdChosen"></span>
+      <div class="hh-tools">
+        <label class="searchbox" id="homeSearch"><svg class="ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5"/></svg><input id="projectFilter" type="search" placeholder="Search projects" aria-label="Search"></label>
+        <select id="homeFilter" title="Which projects to show" aria-label="Which projects to show"></select>
+        <div class="hm-view seg" role="group" aria-label="View">
+          <button data-view="grid" title="Contact sheet: a picture of each" aria-label="Contact sheet" data-ico="grid"></button>
+          <button data-view="list" title="List" aria-label="List" data-ico="list"></button>
         </div>
-        <div class="cd-skillex" id="cdSkillEx" hidden></div>
-        <div class="cd-grid" id="cdGrid"></div>
       </div>
-    </div>
+    </header>
 
-    <div class="cd-listbar">
-      <div class="cd-tabs" role="radiogroup" id="cdTabs">
-        <button role="radio" data-tab="projects" class="on">Projects</button>
-        <button role="radio" data-tab="systems">Design systems</button>
-        <button role="radio" data-tab="templates">Templates</button>
-        <button role="radio" data-tab="settings" title="Settings: which AI engine Design Studio uses, and more">Settings</button>
+    <section id="importBox" class="intake" aria-label="Bring in a ZIP" title="The path of a ZIP from &quot;Download project&quot;, or of the all-projects ZIP. Projects already here are skipped.">
+      <div class="intake-row">
+        <strong class="intake-label">Bring in a ZIP</strong>
+        <span class="intake-text">from Claude Design, by its path:</span>
+        <input id="importPath" type="text" placeholder="C:\Users\…\Downloads\Claude Design projects.zip" aria-label="Path of a Claude Design export (a ZIP)" spellcheck="false">
+        <button id="importBtn">Import</button>
+        <button id="importFold" class="ic-btn" title="Fold this strip away" aria-label="Fold this strip away" aria-expanded="true" data-ico="chevup"></button>
       </div>
-      <div class="spacer"></div>
-      <label class="cd-search" id="cdSearch"><span aria-hidden="true">⌕</span><input id="projectFilter" type="search" placeholder="Search"></label>
-      <select id="cdFilter" title="Which projects to show"></select>
-      <div class="cd-view" role="group" aria-label="View">
-        <button data-view="list" class="on" title="List" aria-label="List">☰</button>
-        <button data-view="grid" title="Grid" aria-label="Grid">▦</button>
-      </div>
-    </div>
-    <div id="cdBulk" class="cd-bulk" hidden></div>
-    <div id="cdList"></div>
+      <p id="importMsg" class="muted" hidden></p>
+    </section>
+
+    <div id="homeBulk" class="hm-bulk" hidden></div>
+    <div id="homeList"></div>
     <div id="projectGrid" hidden></div>
 
-    <footer class="cd-foot">
-      <span class="muted small" id="projectsDir"></span>
-      <div class="spacer"></div>
-      <button class="link" id="homeNewDesignBtn" title="The full template picker, with sections and any project as the place">All templates…</button>
+    <footer class="hm-foot">
       <button class="link" id="newProjectBtn">New empty project…</button>
-      <details id="importBox">
-        <summary>Import a Claude Design export…</summary>
-        <div class="card">
-          <p class="muted">The path of a ZIP from "Download project", or of the all-projects ZIP. Projects already here are skipped.</p>
-          <div class="row">
-            <input id="importPath" type="text" placeholder="C:\Users\…\Downloads\Claude Design projects.zip">
-            <button id="importBtn" class="primary">Import</button>
-          </div>
-          <p id="importMsg" class="muted" style="white-space: pre-line; max-height: 40vh; overflow: auto"></p>
-        </div>
-      </details>
-      <button class="link" id="homeSettingsBtn" title="Which AI engine Design Studio uses, and other settings">Settings…</button>
     </footer>
   </div>
+
+  <!-- The bar that starts a page: formats to start from, a line of text, and what it needs. The picker rises above it. -->
+  <section id="homeComposer" aria-label="Start a new page">
+    <div class="hm-tpl" id="homeTpl" hidden>
+      <div class="hm-tpl-head">
+        <span class="hm-label" id="homeTplLabel">Formats and templates</span>
+        <div class="hm-src seg" role="tablist" aria-label="Templates or skills">
+          <button role="tab" data-src="templates" class="on" aria-selected="true" title="The design system's templates, and the studio's own formats">Templates</button>
+          <button role="tab" data-src="skills" aria-selected="false" title="Skills from GitHub: Claude builds the page in a skill's style">Skills</button>
+        </div>
+        <div class="spacer"></div>
+        <button class="link" id="homeNewDesignBtn" title="The full template picker, with sections, and any project to save the page in">All templates…</button>
+        <button class="hm-collapse ic-btn" id="homeCollapse" title="Close the picker" aria-label="Close the picker" data-ico="close"></button>
+      </div>
+      <div class="hm-skillex" id="homeSkillEx" hidden></div>
+      <div class="hm-grid" id="homeGrid"></div>
+    </div>
+    <div class="hm-kinds">
+      <span class="hm-label">Start from</span>
+      <div class="hm-quick" id="homeQuick"></div>
+      <button class="hm-quickchip hm-all" id="homeAll" aria-expanded="false" aria-controls="homeTpl" title="All the formats, the design system's templates, and skills">All formats</button>
+      <span class="hm-chosen" id="homeChosen"></span>
+    </div>
+    <div id="homeFilesList" class="hm-files"></div>
+    <div class="hm-tools">
+      <div class="hm-textrow">
+        <button class="ic-btn bordered" id="homeAttach" title="Attach files (they go to the new project's uploads and with the message to Claude)" aria-label="Attach" data-ico="clip"></button>
+        <button class="ic-btn bordered" id="homeSketch" title="Start with a sketch: draw the layout by hand" aria-label="Sketch" data-ico="pencil"></button>
+        <input type="file" id="homeFiles" multiple hidden>
+        <textarea id="homePrompt" rows="1" aria-label="Describe what to create" placeholder="A flyer for the spring craft fair"></textarea>
+      </div>
+      <div class="hm-opts">
+        <button class="hm-chip" id="homeDs" title="The design system the new page uses"><small>Design system</small><b id="homeDsName">…</b></button>
+        <button class="hm-chip" id="homeWhere" title="A new project, or a new page in a project you already have"><small>Save in</small><b id="homeWhereName">New project</b></button>
+        <button class="hm-chip hm-model" id="homeModel" title="The Claude model that answers: click to choose (the same choice as the chat's)" aria-haspopup="menu"><small id="homeEngineName">Claude</small><b id="homeModelName">…</b></button>
+      </div>
+      <button class="primary hm-send" id="homeCreate" title="Create (Enter)" aria-label="Create">Create</button>
+    </div>
+  </section>
 </section>
 
 <!-- ======================================================== workspace -->
 <section id="workspace" hidden>
   <aside id="left">
     <div class="tabs" id="leftTabs">
-      <button data-tab="pages" class="on">Designs</button>
+      <button data-tab="pages" class="on">Pages</button>
       <button data-tab="system">Design system</button>
       <button data-tab="files" title="Every file in the project: upload, rename, thumbnails">Files</button>
     </div>
     <div class="pane" id="pane-pages">
-      <input id="pageFilter" type="search" placeholder="Find a design">
+      <label class="searchbox"><svg class="ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5"/></svg><input id="pageFilter" type="search" placeholder="Find a page" aria-label="Find a page"></label>
       <div id="pageList"></div>
     </div>
     <div class="pane" id="pane-system" hidden>
       <div id="systemList"></div>
     </div>
     <div class="pane" id="pane-files" hidden>
-      <div class="row" style="margin-bottom:6px">
-        <input id="fileFilter" type="search" placeholder="Filter files">
+      <div class="row files-bar">
+        <input id="fileFilter" type="search" placeholder="Filter files" aria-label="Filter files">
         <button id="uploadBtn" title="Upload files into the project's uploads folder (or drop them on any folder)">Upload</button>
         <button id="thumbsBtn" title="Make a thumbnail of every page from the built document">Thumbs</button>
         <input type="file" id="uploadInput" multiple hidden>
@@ -160,42 +187,46 @@
   </aside>
 
   <main id="canvas">
-    <div id="canvasBar">
-      <div class="seg" id="modes">
-        <button data-mode="interact" title="Use the page (I or Esc)">Interact</button>
-        <button data-mode="select" title="Select an element (V)">Select</button>
-        <button data-mode="text" title="Edit text in place (T)">Text</button>
-        <button data-mode="comment" title="Pin a comment (C)">Comment</button>
-        <button data-mode="markup" title="Draw on the page and send it to Claude (M)">Markup</button>
-      </div>
-      <div class="seg" id="zoomBar">
-        <button data-zoom="out" title="Zoom out (-)">−</button>
-        <button data-zoom="label" id="zoomLabel" title="Actual size">100%</button>
-        <button data-zoom="in" title="Zoom in (+)">+</button>
-        <button data-zoom="fit" title="Fit (0)">Fit</button>
-      </div>
-      <select id="deviceSel" title="Preview size">
-        <option value="">Page size</option>
-        <option value="390">Phone (390)</option>
-        <option value="820">Tablet (820)</option>
-        <option value="1280">Laptop (1280)</option>
-        <option value="1600">Desktop (1600)</option>
-      </select>
-      <div class="spacer"></div>
-      <button id="pageErrors" class="err-badge" hidden title="This page reported errors while it loaded"></button>
-      <span id="pageSize" class="muted small"></span>
-      <button id="reloadBtn" title="Reload the page">Reload</button>
-    </div>
-    <div id="stage">
-      <div id="overview" hidden></div>
-      <div id="empty" class="empty" hidden></div>
-      <div id="frameWrap" hidden>
-        <iframe id="frame" title="Page"></iframe>
+    <div id="tools" role="toolbar" aria-label="Tools" aria-orientation="vertical">
+      <div id="modes">
+        <button data-mode="interact" title="Use the page (I or Esc)" data-ico="interact" data-ico-size="20"><span>Interact</span><kbd class="key">I</kbd></button>
+        <button data-mode="select" title="Select an element (V)" data-ico="select" data-ico-size="20"><span>Select</span><kbd class="key">V</kbd></button>
+        <button data-mode="text" title="Edit text in place (T)" data-ico="text" data-ico-size="20"><span>Text</span><kbd class="key">T</kbd></button>
+        <button data-mode="comment" title="Pin a comment (C)" data-ico="comment" data-ico-size="20"><span>Comment</span><kbd class="key">C</kbd></button>
+        <button data-mode="markup" title="Draw on the page, then ask Claude (M)" data-ico="pencil" data-ico-size="20"><span>Markup</span><kbd class="key">M</kbd></button>
       </div>
     </div>
-    <div id="kindBar" hidden></div>
+    <div id="canvasCol">
+      <div id="canvasBar">
+        <span id="pageSize" class="slug"></span>
+        <button id="pageErrors" class="err-badge" hidden title="This page reported errors while it loaded"></button>
+        <div class="spacer"></div>
+        <select id="deviceSel" title="Preview size" aria-label="Preview size">
+          <option value="">Page size</option>
+          <option value="390">Phone (390)</option>
+          <option value="820">Tablet (820)</option>
+          <option value="1280">Laptop (1280)</option>
+          <option value="1600">Desktop (1600)</option>
+        </select>
+        <div class="seg" id="zoomBar">
+          <button data-zoom="out" title="Zoom out (-)" aria-label="Zoom out">−</button>
+          <button data-zoom="label" id="zoomLabel" title="Actual size">100%</button>
+          <button data-zoom="in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button data-zoom="fit" title="Fit (0)">Fit</button>
+        </div>
+        <button id="reloadBtn" title="Reload the page" data-ico="reload" data-ico-size="14">Reload</button>
+      </div>
+      <div id="stage">
+        <div id="overview" hidden></div>
+        <div id="empty" class="empty" hidden></div>
+        <div id="frameWrap" hidden>
+          <iframe id="frame" title="Page"></iframe>
+        </div>
+      </div>
+      <div id="kindBar" hidden></div>
+    </div>
     <div id="commentPop" class="pop" hidden>
-      <textarea id="commentText" rows="3" placeholder="Write a comment"></textarea>
+      <textarea id="commentText" rows="3" placeholder="Write a comment" aria-label="Comment"></textarea>
       <div class="row end">
         <button id="commentCancel">Cancel</button>
         <button id="commentSave" class="primary">Comment</button>
@@ -210,7 +241,7 @@
       <button data-tab="tweaks">Tweaks</button>
       <button data-tab="comments">Comments</button>
       <div class="menu-wrap">
-        <button id="moreTabBtn" title="Inspect, history, code and brand check">More ▾</button>
+        <button id="moreTabBtn" title="Inspect, history, code and brand check" data-ico-after="down" data-ico-size="12">More</button>
         <div class="menu" id="moreTabMenu" hidden>
           <button data-tab="inspect">Inspect the selected element</button>
           <button data-tab="history">History and versions</button>
@@ -232,7 +263,7 @@
         <button id="codeRevert">Revert</button>
         <button id="codeSave" class="primary" title="Ctrl+S">Save</button>
       </div>
-      <textarea id="codeArea" spellcheck="false" wrap="off"></textarea>
+      <textarea id="codeArea" spellcheck="false" wrap="off" aria-label="The page's code"></textarea>
     </div>
     <div class="pane" id="pane-check" hidden></div>
   </aside>
@@ -240,19 +271,19 @@
 
 <!-- On a phone the editor shows one part at a time: this bar picks it (hidden on wider screens) -->
 <nav id="phoneBar" aria-label="Show">
-  <button data-pv="designs">Designs</button>
+  <button data-pv="designs">Pages</button>
   <button data-pv="page">Page</button>
   <button data-pv="chat">Chat</button>
 </nav>
 
 <div id="modal" class="modal" hidden>
-  <div class="modal-box">
-    <div class="row"><strong id="modalTitle"></strong><div class="spacer"></div><button id="modalClose" class="modal-x" title="Close (Esc)" aria-label="Close">×</button></div>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="row"><strong id="modalTitle"></strong><div class="spacer"></div><button id="modalClose" class="modal-x" title="Close (Esc)" aria-label="Close" data-ico="close" data-ico-size="16"></button></div>
     <div id="modalBody"></div>
   </div>
 </div>
-<div id="toasts"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
 
-<script src="/app/studio.js"></script>
+<script src="/app/studio.js" onerror="missed()"></script>
 </body>
 </html>

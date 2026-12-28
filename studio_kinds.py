@@ -1,13 +1,10 @@
-"""The kinds on the home page's template picker: Claude Design's (Mobile app design, Slides, Document, Wireframe,
-Animation, UI mockups, Résumé, 3D object, Research, HTML email, Color + type pairing, Diagram, Flier) and the four it
-offers only to some accounts (Web landing page, Social media, Data visualization, Watercolor illustration).
+"""The formats the new-page box offers: seventeen, in four groups (Documents, Screens, Pictures, Moving and 3D).
 
-As in Claude Design, choosing a kind types its opening words into the box ("Make a slide deck about "); here a kind
-also gives the new design a starting file in the right format (starters/), with the components it is built on
-(starters/components/: deck-stage.js for slides, anim-stage.js for animation, three-d-stage.js for 3D,
-device-frames.js for phone and browser frames, image-slot.js for photo placeholders, watercolor-kit.js for
-code-painted watercolor), and the request carries the
-kind so Claude follows that kind's rules in its brief (prompts/assistant.md, "Kinds")."""
+Choosing a format types its opening words into the box ("A slide deck about "), and a format also gives the new page a
+starting file in the right format (starters/), with the components it is built on (starters/components/:
+deck-stage.js for slides, anim-stage.js for animation, three-d-stage.js for 3D, device-frames.js for phone and browser
+frames, image-slot.js for photo placeholders, watercolor-kit.js for code-painted watercolor). The request carries the
+format's key (the code says "kind") so Claude follows that format's rules in its brief (prompts/assistant.md, "Kinds")."""
 import re
 import shutil
 from pathlib import Path
@@ -17,27 +14,29 @@ import studio_brand
 STARTERS = Path(__file__).resolve().parent / "starters"
 COMPONENTS = STARTERS / "components"
 
-# key, label, Claude Design's opening words (read from claude.ai/design on 2026-12-07; its client code lists the
-# same words for the three extra kinds), tile glyph, the new file's name, its starter (a file in starters/, or
-# "letter:" + headline + "|" + hook width for a Letter page), and the components copied beside the page
+# key, label, the opening words (a noun phrase that ends in a space, for the owner to finish), group, tile glyph, the new
+# file's name, its starter (a file in starters/, or "letter:" + headline + "|" + hook width for a Letter page), and the
+# components copied beside the page. The order here is the order of the tiles, each group together. Keys and file names
+# are what saved pages and requests use, so they stay when a label changes.
+GROUPS = ["Documents", "Screens", "Pictures", "Moving and 3D"]
 KINDS = [
-    {"key": "mobile", "label": "Mobile app design", "phrase": "Design a mobile app for ", "glyph": "▯", "file": "App screens.html", "starter": "mobile.html", "components": ["device-frames.js"]},
-    {"key": "slides", "label": "Slides", "phrase": "Make a slide deck about ", "glyph": "▭", "file": "Slides.html", "starter": "slides.html", "components": ["deck-stage.js"]},
-    {"key": "document", "label": "Document", "phrase": "Write a document: ", "glyph": "≣", "file": "Document.dc.html", "starter": "letter:Document title.|9"},
-    {"key": "wireframe", "label": "Wireframe", "phrase": "Wireframe the screens for ", "glyph": "▦", "file": "Wireframes.dc.html", "starter": "wireframe.dc.html"},
-    {"key": "animation", "label": "Animation", "phrase": "Animate ", "glyph": "◔", "file": "Animation.html", "starter": "animation.html", "components": ["anim-stage.js"]},
-    {"key": "ui", "label": "UI mockups", "phrase": "Make UI mockups for ", "glyph": "◫", "file": "UI mockups.html", "starter": "ui.html", "components": ["device-frames.js"]},
-    {"key": "resume", "label": "Résumé", "phrase": "Make a résumé for ", "glyph": "☰", "file": "Resume.dc.html", "starter": "letter:Your name.|8.5"},
-    {"key": "3d", "label": "3D object", "phrase": "Model a 3D object: ", "glyph": "⬢", "file": "3D object.html", "starter": "3d.html", "components": ["three-d-stage.js"]},
-    {"key": "research", "label": "Research", "phrase": "Put together a research report on ", "glyph": "⌕", "file": "Research report.dc.html", "starter": "letter:Research report.|8.5"},
-    {"key": "email", "label": "HTML email", "phrase": "Design an HTML email for ", "glyph": "✉", "file": "Email.html", "starter": "email.html"},
-    {"key": "colortype", "label": "Color + type pairing", "phrase": "Explore color and type pairings for ", "glyph": "Aa", "file": "Color and type.dc.html", "starter": "colortype.dc.html"},
-    {"key": "diagram", "label": "Diagram", "phrase": "Draw a diagram of ", "glyph": "⤳", "file": "Diagram.dc.html", "starter": "diagram.dc.html"},
-    {"key": "flier", "label": "Flier", "phrase": "Make a flier for ", "glyph": "▤", "file": "Flier.dc.html", "starter": "letter:Flier headline.|7"},
-    {"key": "website", "label": "Web landing page", "phrase": "Make a landing page for ", "glyph": "⌂", "file": "Landing page.html", "starter": "website.html", "components": ["image-slot.js"]},
-    {"key": "social", "label": "Social media", "phrase": "Make social media content for ", "glyph": "◰", "file": "Social media.html", "starter": "social.html", "components": ["image-slot.js"]},
-    {"key": "dataviz", "label": "Data visualization", "phrase": "Make a data visualization of ", "glyph": "▥", "file": "Data visualization.html", "starter": "dataviz.html"},
-    {"key": "watercolor", "label": "Watercolor illustration", "phrase": "Paint a watercolor of ", "glyph": "✿", "file": "Watercolor.html", "starter": "watercolor.html", "components": ["watercolor-kit.js"]},
+    {"key": "document", "label": "Document", "phrase": "A document about ", "group": "Documents", "glyph": "≣", "file": "Document.dc.html", "starter": "letter:Document title.|9"},
+    {"key": "resume", "label": "Résumé", "phrase": "A one-page résumé for ", "group": "Documents", "glyph": "☰", "file": "Resume.dc.html", "starter": "letter:Your name.|8.5"},
+    {"key": "research", "label": "Research report", "phrase": "A research report on ", "group": "Documents", "glyph": "⌕", "file": "Research report.dc.html", "starter": "letter:Research report.|8.5"},
+    {"key": "flier", "label": "Flier", "phrase": "A flier for ", "group": "Documents", "glyph": "▤", "file": "Flier.dc.html", "starter": "letter:Flier headline.|7"},
+    {"key": "mobile", "label": "App screens", "phrase": "App screens for ", "group": "Screens", "glyph": "▯", "file": "App screens.html", "starter": "mobile.html", "components": ["device-frames.js"]},
+    {"key": "ui", "label": "UI mockups", "phrase": "UI mockups for ", "group": "Screens", "glyph": "◫", "file": "UI mockups.html", "starter": "ui.html", "components": ["device-frames.js"]},
+    {"key": "wireframe", "label": "Wireframes", "phrase": "Wireframes for ", "group": "Screens", "glyph": "▦", "file": "Wireframes.dc.html", "starter": "wireframe.dc.html"},
+    {"key": "website", "label": "Landing page", "phrase": "A landing page for ", "group": "Screens", "glyph": "⌂", "file": "Landing page.html", "starter": "website.html", "components": ["image-slot.js"]},
+    {"key": "email", "label": "HTML email", "phrase": "An HTML email for ", "group": "Screens", "glyph": "✉", "file": "Email.html", "starter": "email.html"},
+    {"key": "slides", "label": "Slides", "phrase": "A slide deck about ", "group": "Pictures", "glyph": "▭", "file": "Slides.html", "starter": "slides.html", "components": ["deck-stage.js"]},
+    {"key": "social", "label": "Social media", "phrase": "Social posts for ", "group": "Pictures", "glyph": "◰", "file": "Social media.html", "starter": "social.html", "components": ["image-slot.js"]},
+    {"key": "diagram", "label": "Diagram", "phrase": "A diagram of ", "group": "Pictures", "glyph": "⤳", "file": "Diagram.dc.html", "starter": "diagram.dc.html"},
+    {"key": "dataviz", "label": "Data visualization", "phrase": "A chart of ", "group": "Pictures", "glyph": "▥", "file": "Data visualization.html", "starter": "dataviz.html"},
+    {"key": "colortype", "label": "Color and type", "phrase": "Color and type options for ", "group": "Pictures", "glyph": "Aa", "file": "Color and type.dc.html", "starter": "colortype.dc.html"},
+    {"key": "watercolor", "label": "Watercolor", "phrase": "A watercolor of ", "group": "Pictures", "glyph": "✿", "file": "Watercolor.html", "starter": "watercolor.html", "components": ["watercolor-kit.js"]},
+    {"key": "animation", "label": "Animation", "phrase": "An animation of ", "group": "Moving and 3D", "glyph": "◔", "file": "Animation.html", "starter": "animation.html", "components": ["anim-stage.js"]},
+    {"key": "3d", "label": "3D object", "phrase": "A 3D model of ", "group": "Moving and 3D", "glyph": "⬢", "file": "3D object.html", "starter": "3d.html", "components": ["three-d-stage.js"]},
 ]
 BY_KEY = {k["key"]: k for k in KINDS}
 LETTER_NOTES = studio_brand.LETTER_NOTES   # the Letter kinds' names, descriptions and first lines
@@ -45,7 +44,7 @@ LETTER_NOTES = studio_brand.LETTER_NOTES   # the Letter kinds' names, descriptio
 
 def public():
     """What the editor needs to draw the tiles."""
-    return [{k: v for k, v in kind.items() if k in ("key", "label", "phrase", "glyph")} for kind in KINDS]
+    return [{k: v for k, v in kind.items() if k in ("key", "label", "phrase", "group", "glyph")} for kind in KINDS]
 
 
 def get(key):
@@ -114,5 +113,5 @@ def starter(key, starter_page, ds_root=None):
         text = re.sub(studio_brand.HOOK_COMMENT_RE, studio_brand.HOOK_COMMENT % width, text, count=1)
     text = text.replace("width: 10px; height: 29px;", "width: %spx; height: 29px;" % width, 1)
     text = text.replace(">New page.</h1>", ">%s</h1>" % headline, 1)
-    text = text.replace("Replace this line, or ask Claude in the chat to build the piece.", line, 1)
+    text = re.sub(r"Replace this line, or ask Claude in the chat to build the (?:page|piece)\.", lambda m: line, text, count=1)   # ("piece" in pages from before v0.2.0)
     return kind["file"], text

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-preview" content="2000x1160">
+<title>Committee slides</title>
+<link rel="stylesheet" href="_ds/community-kit/colors_and_type.css">
+<link rel="stylesheet" href="_ds/community-kit/styles.css">
+<style>
+  deck-stage:not(:defined) { visibility: hidden; }
+  html, body { margin: 0; background: #e2e6eb; }
+  * { box-sizing: border-box; }
+  /* The deck's type scale and spacing: change one number here to resize every slide. Nothing on a slide is under 24 px. */
+  :root { --type-hero: 96px; --type-title: 64px; --type-subtitle: 40px; --type-body: 36px; --type-small: 26px;
+    --pad-top: 120px; --pad-x: 120px; --pad-bottom: 96px; --gap-title: 48px; }
+  deck-stage > section { background: var(--paper, #ffffff); font-family: var(--font-sans, system-ui, sans-serif); color: var(--gray-dark, #333333); display: flex; flex-direction: column; }
+  .eyebrow { font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: var(--type-small); letter-spacing: 0.14em; text-transform: uppercase; color: var(--gray-medium, #6b6b6b); }
+  .slide-foot { position: absolute; left: var(--pad-x); right: var(--pad-x); bottom: 56px; display: flex; justify-content: space-between; align-items: flex-end; color: var(--gray-medium, #6b6b6b); }
+  .slide-foot span { font-family: var(--font-sans, system-ui, sans-serif); font-size: 24px; }
+  .slide-foot img { height: 34px; width: auto; display: block; }
+</style>
+</head>
+<body>
+<deck-stage width="1920" height="1080">
+
+  <!-- Slide 1, title. Headline the display font (medium) 96 px, lh 1.1; hook for "S" (.489 em): top = round((0.55 - 0.346) x 96) = 20,
+       height = round(0.656 x 96) = 63, width = 46.9 / 3 -> 15.5; gap 104.5 >= 46.9 -->
+  <section data-label="Title" data-speaker-notes="Welcome everyone. Say who you are and what the next few minutes cover.">
+    <div style="flex: 1;"></div>
+    <div style="padding: 0 var(--pad-x); margin-bottom: 28px;"><span class="eyebrow">Village hall committee</span></div>
+    <div style="position: relative; padding: 0 var(--pad-x);">
+      <div style="position: absolute; left: 0px; top: 20px; width: 15.5px; height: 63px; background: var(--accent, #c8963e); font-size: 96px;"></div>
+      <h1 style="font-family: var(--font-display, Georgia, serif); font-style: normal; font-weight: 500; font-size: var(--type-hero); line-height: 1.1; color: var(--gray-medium, #6b6b6b); letter-spacing: 0; margin: 0;">Village Fair.</h1>
+    </div>
+    <p style="font-family: var(--font-display, Georgia, serif); font-weight: 400; font-size: var(--type-subtitle); line-height: 1.25; color: var(--gray-medium, #6b6b6b); margin: 24px var(--pad-x) 0;">Where we are, five weeks before the day.</p>
+    <div style="flex: 1.4;"></div>
+    <div class="slide-foot"><span>Village Fair &middot; Saturday, June 14</span><span>Village hall committee</span></div>
+  </section>
+
+  <!-- Slide 2, content. Headline the display font (medium) 64 px, lh 1.15; hook for "O" (.648 em): top = 120 + round((0.575 - 0.346) x 64) = 135,
+       height = round(0.656 x 64) = 42, width = 41.5 / 3 -> 14; gap 106 >= 41.5 -->
+  <section data-label="Still open" data-speaker-notes="Walk through the three points. Keep each to a sentence or two; the detail lives here, not on the slide.">
+    <div style="position: relative; padding: var(--pad-top) var(--pad-x) 0;">
+      <div style="position: absolute; left: 0px; top: 135px; width: 14px; height: 42px; background: var(--accent, #c8963e); font-size: 64px;"></div>
+      <h2 style="font-family: var(--font-display, Georgia, serif); font-style: normal; font-weight: 500; font-size: var(--type-title); line-height: 1.15; color: var(--gray-medium, #6b6b6b); letter-spacing: 0; margin: 0;">What is still open.</h2>
+    </div>
+    <ul style="margin: var(--gap-title) var(--pad-x) 0; padding: 0 0 0 36px; font-family: var(--font-sans, system-ui, sans-serif); font-size: var(--type-body); line-height: 1.5; color: var(--gray-dark, #333333); max-width: 1300px;">
+      <li><span>Thirty stalls are booked. There is room for six more.</span></li>
+      <li><span>The band needs a power cable to the green.</span></li>
+      <li><span>Twelve helpers for setting up, from nine o&rsquo;clock.</span></li>
+    </ul>
+    <div class="slide-foot"><span>Village Fair &middot; Saturday, June 14</span><span>Village hall committee</span></div>
+  </section>
+
+  <!-- Slide 3, content. Headline the display font (medium) 64 px, lh 1.15; hook for "O" (.648 em): top = 120 + round((0.575 - 0.346) x 64) = 135,
+       height = round(0.656 x 64) = 42, width = 41.5 / 3 -> 14; gap 106 >= 41.5 -->
+  <section data-label="Who does what" data-speaker-notes="Walk through the three points. Keep each to a sentence or two; the detail lives here, not on the slide.">
+    <div style="position: relative; padding: var(--pad-top) var(--pad-x) 0;">
+      <div style="position: absolute; left: 0px; top: 135px; width: 14px; height: 42px; background: var(--accent, #c8963e); font-size: 64px;"></div>
+      <h2 style="font-family: var(--font-display, Georgia, serif); font-style: normal; font-weight: 500; font-size: var(--type-title); line-height: 1.15; color: var(--gray-medium, #6b6b6b); letter-spacing: 0; margin: 0;">Who does what.</h2>
+    </div>
+    <ul style="margin: var(--gap-title) var(--pad-x) 0; padding: 0 0 0 36px; font-family: var(--font-sans, system-ui, sans-serif); font-size: var(--type-body); line-height: 1.5; color: var(--gray-dark, #333333); max-width: 1300px;">
+      <li><span>Stalls and tables: the garden club.</span></li>
+      <li><span>Tea tent: the friends of the library.</span></li>
+      <li><span>Raffle and prizes: the school.</span></li>
+    </ul>
+    <div class="slide-foot"><span>Village Fair &middot; Saturday, June 14</span><span>Village hall committee</span></div>
+  </section>
+
+  <!-- Slide 4, closing. Headline the display font (medium) 96 px, lh 1.1; hook for "T" (.514 em): top 20, height 63, width = 49.3 / 3 -> 16.5 -->
+  <section data-label="Closing" data-speaker-notes="Thank them, give the one way to follow up, and take questions." style="background: var(--brand, #1f6fb2); color: #fff;">
+    <div style="flex: 1;"></div>
+    <div style="position: relative; padding: 0 var(--pad-x);">
+      <div style="position: absolute; left: 0px; top: 20px; width: 16.5px; height: 63px; background: var(--accent, #c8963e); font-size: 96px;"></div>
+      <h2 style="font-family: var(--font-display, Georgia, serif); font-style: normal; font-weight: 500; font-size: var(--type-hero); line-height: 1.1; color: #fff; letter-spacing: 0; margin: 0;">Thank you.</h2>
+    </div>
+    <p style="font-family: var(--font-sans, system-ui, sans-serif); font-size: 34px; line-height: 1.4; color: #fff; margin: 28px var(--pad-x) 0;">Next meeting: Tuesday at 7 pm, in the hall</p>
+    <div style="flex: 1.4;"></div>
+    <div class="slide-foot" style="color: #fff;"><span>Village Fair &middot; Saturday, June 14</span><span>Village hall committee</span></div>
+  </section>
+
+</deck-stage>
+<script src="deck-stage.js"></script>
+</body>
+</html>

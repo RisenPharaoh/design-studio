@@ -8,21 +8,21 @@
 <!-- @template name="Data visualization" description="An interactive chart on a 1280 x 800 board in the brand, drawn with d3 (from the internet, jsDelivr): hover for values, drag and scroll to zoom, PNG and SVG downloads; the data sits in one DATA array with its source" -->
 <link rel="stylesheet" href="{base}colors_and_type.css">
 <style>
-  html, body { margin: 0; background: #eceae3; }
+  html, body { margin: 0; background: #e2e6eb; }
   * { box-sizing: border-box; }
   .wrap { display: flex; justify-content: center; padding: 40px 0; }
-  .board { flex: none; width: 1280px; height: 800px; background: var(--paper); box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; font-family: var(--font-sans); color: var(--gray-dark); padding: 64px 72px 56px; display: flex; flex-direction: column; }
-  .board h1 { font-style: normal; letter-spacing: 0; font-family: var(--font-display); font-weight: 500; font-size: 44px; line-height: 1.15; color: var(--gray-medium); margin: 0; }
-  .board .sub { font-family: var(--font-display); font-size: 22px; color: var(--gray-medium); margin: 8px 0 0; }
+  .board { flex: none; width: 1280px; height: 800px; background: var(--paper, #ffffff); box-shadow: 0 18px 50px rgba(64,64,65,0.16); position: relative; overflow: hidden; font-family: var(--font-sans, system-ui, sans-serif); color: var(--gray-dark, #333333); padding: 64px 72px 56px; display: flex; flex-direction: column; }
+  .board h1 { font-style: normal; letter-spacing: 0; font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 44px; line-height: 1.15; color: var(--gray-medium, #6b6b6b); margin: 0; }
+  .board .sub { font-family: var(--font-display, Georgia, serif); font-size: 22px; color: var(--gray-medium, #6b6b6b); margin: 8px 0 0; }
   #chart { position: relative; flex: 1; margin-top: 28px; }
   #chart svg { display: block; width: 100%; height: 100%; }
-  #chart .axis text { font-family: var(--font-sans); font-size: 14px; fill: var(--gray-medium); }
-  #chart .axis path, #chart .axis line { stroke: var(--gray-border); }
-  #chart .grid line { stroke: var(--gray-border); stroke-opacity: .6; }
-  .tip { position: absolute; pointer-events: none; padding: 8px 12px; border-radius: 6px; background: var(--gray-dark); color: #fff; font-size: 14px; line-height: 1.35; opacity: 0; transition: opacity .12s; white-space: nowrap; }
+  #chart .axis text { font-family: var(--font-sans, system-ui, sans-serif); font-size: 14px; fill: var(--gray-medium, #6b6b6b); }
+  #chart .axis path, #chart .axis line { stroke: var(--gray-border, #d9dcdd); }
+  #chart .grid line { stroke: var(--gray-border, #d9dcdd); stroke-opacity: .6; }
+  .tip { position: absolute; pointer-events: none; padding: 8px 12px; border-radius: 6px; background: var(--gray-dark, #333333); color: #fff; font-size: 14px; line-height: 1.35; opacity: 0; transition: opacity .12s; white-space: nowrap; }
   .tools { position: absolute; right: 72px; top: 64px; display: flex; gap: 8px; }
-  .tools button { height: 32px; padding: 0 12px; border: 1px solid var(--gray-border); border-radius: 6px; background: #fff; font: 13px var(--font-sans); color: var(--gray-dark); cursor: pointer; }
-  .foot { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 18px; font-size: 13px; color: var(--gray-medium); }
+  .tools button { height: 32px; padding: 0 12px; border: 1px solid var(--gray-border, #d9dcdd); border-radius: 6px; background: #fff; font: 13px var(--font-sans, system-ui, sans-serif); color: var(--gray-dark, #333333); cursor: pointer; }
+  .foot { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 18px; font-size: 13px; color: var(--gray-medium, #6b6b6b); }
   .foot img { height: 26px; width: auto; display: block; }
   @media print { .wrap { padding: 0; } .board { box-shadow: none; } .tools { display: none; } }
 </style>

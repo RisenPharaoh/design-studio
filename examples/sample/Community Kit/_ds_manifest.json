@@ -1,0 +1,10 @@
+{
+  "namespace": "CommunityKit",
+  "name": "Community Kit",
+  "cards": [
+    {"path": "preview/colors.html", "name": "Colors", "group": "Foundations", "subtitle": "The palette and what each color is for"},
+    {"path": "preview/type.html", "name": "Type", "group": "Foundations", "subtitle": "Headlines and body text"},
+    {"path": "preview/buttons.html", "name": "Buttons", "group": "Components", "subtitle": "One main button per page"}
+  ],
+  "templates": []
+}

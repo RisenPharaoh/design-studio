@@ -12,6 +12,7 @@ typed by the owner in that tab and kept in studio-secrets.json beside the settin
 DPAPI for this Windows user; it is never sent back to the browser. A sandbox studio (--projects) keeps it in memory only.
 """
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -166,7 +167,10 @@ def clean_llm(value, old=None):
 
 def is_local(url):
     host = (urlparse(url or "").hostname or "").lower()
-    return host in LOCAL_HOSTS or host.startswith("127.")
+    try:   # 127.0.0.1 to 127.255.255.254 are this PC. A name that begins with "127." can be anybody's
+        return host in LOCAL_HOSTS or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def llm_settings(settings):

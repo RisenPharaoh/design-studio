@@ -10,16 +10,16 @@
 <link rel="stylesheet" href="{base}styles.css">
 <style>
   phone-frame:not(:defined) { visibility: hidden; }
-  html, body { margin: 0; background: #eceae3; }
+  html, body { margin: 0; background: #e2e6eb; }
   * { box-sizing: border-box; }
   .canvas { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 72px; padding: 64px 48px; }
   .shot { display: flex; flex-direction: column; align-items: center; gap: 22px; }
-  .shot-label { font-family: var(--font-sans); font-size: 13px; color: var(--gray-medium); }
-  .app { position: absolute; inset: 0; padding-top: var(--safe-top); display: flex; flex-direction: column; font-family: var(--font-sans); color: var(--gray-dark); }
-  .tabbar { margin-top: auto; height: calc(56px + var(--safe-bottom)); flex: none; display: flex; justify-content: space-around; align-items: flex-start; padding-top: 12px; border-top: 1px solid var(--gray-border); font-size: 11px; color: var(--gray-medium); background: var(--paper); }
+  .shot-label { font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--gray-medium, #6b6b6b); }
+  .app { position: absolute; inset: 0; padding-top: var(--safe-top); display: flex; flex-direction: column; font-family: var(--font-sans, system-ui, sans-serif); color: var(--gray-dark, #333333); }
+  .tabbar { margin-top: auto; height: calc(56px + var(--safe-bottom)); flex: none; display: flex; justify-content: space-around; align-items: flex-start; padding-top: 12px; border-top: 1px solid var(--gray-border, #d9dcdd); font-size: 11px; color: var(--gray-medium, #6b6b6b); background: var(--paper, #ffffff); }
   .tabbar b { color: var(--brand, #1f6fb2); font-weight: 600; }
-  .card { margin: 0 20px 14px; padding: 16px; border: 1px solid var(--gray-border); border-radius: 14px; background: #ffffff; }
-  .btn { margin: 8px 20px 0; height: 52px; border-radius: 12px; background: var(--brand, #1f6fb2); color: #fff; font-family: var(--font-sans); font-weight: 600; font-size: 16px; display: flex; align-items: center; justify-content: center; }
+  .card { margin: 0 20px 14px; padding: 16px; border: 1px solid var(--gray-border, #d9dcdd); border-radius: 14px; background: #ffffff; }
+  .btn { margin: 8px 20px 0; height: 52px; border-radius: 12px; background: var(--brand, #1f6fb2); color: #fff; font-family: var(--font-sans, system-ui, sans-serif); font-weight: 600; font-size: 16px; display: flex; align-items: center; justify-content: center; }
 </style>
 </head>
 <body>
@@ -30,12 +30,12 @@
       <div class="app">
         <div style="padding: 10px 20px 18px;">
           <span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span>
-          <span style="font-family: var(--font-sans); font-size: 11px; color: var(--gray-medium); display: block; margin-top: 6px;">Your Company</span>
+          <span style="font-family: var(--font-sans, system-ui, sans-serif); font-size: 11px; color: var(--gray-medium, #6b6b6b); display: block; margin-top: 6px;">Your Company</span>
         </div>
-        <h1 style="font-style: normal; letter-spacing: 0; font-family: var(--font-display); font-weight: 500; font-size: 30px; line-height: 1.15; color: var(--gray-medium); margin: 0 20px 6px;">Good evening.</h1>
-        <p style="font-family: var(--font-display); font-weight: 400; font-size: 17px; line-height: 1.3; color: var(--gray-medium); margin: 0 20px 18px;">A subheadline in the display font (regular).</p>
-        <div class="card"><b style="font-family: var(--font-display); font-weight: 500; font-size: 17px; color: var(--gray-medium);">A card title</b><div style="font-size: 14px; line-height: 1.45; margin-top: 4px;">Body copy in the body font.</div></div>
-        <div class="card"><b style="font-family: var(--font-display); font-weight: 500; font-size: 17px; color: var(--gray-medium);">Another card</b><div style="font-size: 14px; line-height: 1.45; margin-top: 4px;">Facts come from the project&rsquo;s files.</div></div>
+        <h1 style="font-style: normal; letter-spacing: 0; font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 30px; line-height: 1.15; color: var(--gray-medium, #6b6b6b); margin: 0 20px 6px;">Good evening.</h1>
+        <p style="font-family: var(--font-display, Georgia, serif); font-weight: 400; font-size: 17px; line-height: 1.3; color: var(--gray-medium, #6b6b6b); margin: 0 20px 18px;">A subheadline in the display font (regular).</p>
+        <div class="card"><b style="font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 17px; color: var(--gray-medium, #6b6b6b);">A card title</b><div style="font-size: 14px; line-height: 1.45; margin-top: 4px;">Body copy in the body font.</div></div>
+        <div class="card"><b style="font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 17px; color: var(--gray-medium, #6b6b6b);">Another card</b><div style="font-size: 14px; line-height: 1.45; margin-top: 4px;">Facts come from the project&rsquo;s files.</div></div>
         <div class="tabbar"><b>Home</b><span>Stay</span><span>Dining</span><span>Account</span></div>
       </div>
     </phone-frame>
@@ -45,8 +45,8 @@
   <div class="shot">
     <phone-frame label="Detail">
       <div class="app">
-        <div style="height: 220px; margin: 6px 20px 18px; border-radius: 16px; background: var(--ecru-soft);"></div>
-        <h2 style="font-style: normal; letter-spacing: 0; font-family: var(--font-display); font-weight: 500; font-size: 26px; line-height: 1.2; color: var(--gray-medium); margin: 0 20px 8px;">Detail screen.</h2>
+        <div style="height: 220px; margin: 6px 20px 18px; border-radius: 16px; background: var(--ecru-soft, #efebe2);"></div>
+        <h2 style="font-style: normal; letter-spacing: 0; font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 26px; line-height: 1.2; color: var(--gray-medium, #6b6b6b); margin: 0 20px 8px;">Detail screen.</h2>
         <p style="font-size: 15px; line-height: 1.5; margin: 0 20px;">What the guest needs to know, short and plain.</p>
         <div class="btn">Reserve</div>
         <div class="tabbar"><span>Home</span><b>Stay</b><span>Dining</span><span>Account</span></div>
@@ -58,10 +58,10 @@
   <div class="shot">
     <phone-frame label="Confirm">
       <div class="app">
-        <h2 style="font-style: normal; letter-spacing: 0; font-family: var(--font-display); font-weight: 500; font-size: 26px; line-height: 1.2; color: var(--gray-medium); margin: 20px 20px 8px;">You&rsquo;re all set.</h2>
+        <h2 style="font-style: normal; letter-spacing: 0; font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 26px; line-height: 1.2; color: var(--gray-medium, #6b6b6b); margin: 20px 20px 8px;">You&rsquo;re all set.</h2>
         <p style="font-size: 15px; line-height: 1.5; margin: 0 20px 14px;">A confirmation, with what happens next.</p>
         <div class="card" style="font-size: 14px; line-height: 1.6;"><span>Front desk &middot; dial 0</span><br><span>+1 555 0100</span></div>
-        <div style="margin: auto 20px 10px; font-size: 9px; color: var(--gray-medium);">&copy; 2026 Your Company. All rights reserved.</div>
+        <div style="margin: auto 20px 10px; font-size: 9px; color: var(--gray-medium, #6b6b6b);">&copy; 2026 Your Company. All rights reserved.</div>
         <div class="tabbar" style="margin-top: 0;"><span>Home</span><b>Stay</b><span>Dining</span><span>Account</span></div>
       </div>
     </phone-frame>

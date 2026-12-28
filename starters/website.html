@@ -10,47 +10,48 @@
 <link rel="stylesheet" href="{base}styles.css">
 <style>
   image-slot:not(:defined) { visibility: hidden; }
-  html, body { margin: 0; background: var(--paper); }
+  html, body { margin: 0; background: var(--paper, #ffffff); }
   * { box-sizing: border-box; }
-  body { font-family: var(--font-sans); color: var(--gray-dark); font-size: 17px; line-height: 1.6; }
+  body { font-family: var(--font-sans, system-ui, sans-serif); color: var(--gray-dark, #333333); font-size: 17px; line-height: 1.6; }
   .wrap { max-width: 1200px; margin: 0 auto; padding: 0 40px; }
-  header.top { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--gray-border); }
+  header.top { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--gray-border, #d9dcdd); }
   header.top .wrap { height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
   header.top img { height: 22px; width: auto; display: block; }
   header.top nav { display: flex; align-items: center; gap: 28px; font-size: 15px; }
-  header.top nav a { color: var(--gray-dark); text-decoration: none; }
+  header.top nav a { text-decoration: none; }
+  header.top nav a:not(.cta) { color: var(--gray-dark, #333333); }
   .cta { display: inline-flex; align-items: center; justify-content: center; height: 52px; padding: 0 28px; border-radius: 8px; background: var(--brand, #1f6fb2); color: #fff; font-weight: 600; font-size: 16px; text-decoration: none; }
   .cta.small { height: 40px; padding: 0 20px; font-size: 14px; }
   .hero { position: relative; min-height: 640px; display: flex; align-items: flex-end; color: #fff; }
-  .hero image-slot { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--gray-medium); }
+  .hero image-slot { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--gray-medium, #6b6b6b); }
   .hero h1, .hero p, .hero .eyebrow { color: #ffffff; }
   .hero .shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 100%); pointer-events: none; }
   .hero .wrap { position: relative; padding-bottom: 72px; width: 100%; pointer-events: none; }
-  .hero .wrap a { pointer-events: auto; }
-  .eyebrow { font-family: var(--font-display); font-weight: 500; font-size: 14px; letter-spacing: 0.14em; text-transform: uppercase; }
+  .hero .wrap > * { pointer-events: auto; }
+  .eyebrow { font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 14px; letter-spacing: 0.14em; text-transform: uppercase; }
   h1, h2, h3 { font-style: normal; letter-spacing: 0; }
-  .hero h1 { font-family: var(--font-display); font-weight: 500; font-size: clamp(40px, 6vw, 72px); line-height: 1.08; margin: 14px 0 16px; max-width: 760px; }
-  .hero p { font-family: var(--font-display); font-weight: 400; font-size: clamp(19px, 2vw, 24px); line-height: 1.35; margin: 0 0 32px; max-width: 620px; }
+  .hero h1 { font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: clamp(40px, 6vw, 72px); line-height: 1.08; margin: 14px 0 16px; max-width: 760px; }
+  .hero p { font-family: var(--font-display, Georgia, serif); font-weight: 400; font-size: clamp(19px, 2vw, 24px); line-height: 1.35; margin: 0 0 32px; max-width: 620px; }
   section.band { padding: 96px 0; }
-  section.band.ecru { background: var(--ecru-soft); }
+  section.band.ecru { background: var(--ecru-soft, #efebe2); }
   .head { position: relative; margin-bottom: 40px; }
-  .head h2 { font-family: var(--font-display); font-weight: 500; font-size: 44px; line-height: 1.15; color: var(--gray-medium); margin: 0; }
+  .head h2 { font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 44px; line-height: 1.15; color: var(--gray-medium, #6b6b6b); margin: 0; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; }
-  .card { background: #fff; border: 1px solid var(--gray-border); border-radius: 12px; overflow: hidden; }
+  .card { background: #fff; border: 1px solid var(--gray-border, #d9dcdd); border-radius: 12px; overflow: hidden; }
   .card image-slot { display: block; height: 220px; }
   .card .body { padding: 22px 24px 26px; }
-  .card h3 { font-family: var(--font-display); font-weight: 500; font-size: 24px; line-height: 1.2; color: var(--gray-medium); margin: 0 0 8px; }
+  .card h3 { font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 24px; line-height: 1.2; color: var(--gray-medium, #6b6b6b); margin: 0 0 8px; }
   .card p { margin: 0; font-size: 16px; }
   .proof { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; text-align: center; }
-  .proof b { display: block; font-family: var(--font-display); font-weight: 500; font-size: 52px; line-height: 1; color: var(--brand, #1f6fb2); }
-  .proof span { display: block; margin-top: 10px; font-size: 15px; color: var(--gray-medium); }
+  .proof b { display: block; font-family: var(--font-display, Georgia, serif); font-weight: 500; font-size: 52px; line-height: 1; color: var(--brand, #1f6fb2); }
+  .proof span { display: block; margin-top: 10px; font-size: 15px; color: var(--gray-medium, #6b6b6b); }
   .split { display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: center; }
   .split image-slot { height: 420px; }
-  footer { background: var(--gray-dark); color: #ffffff; padding: 56px 0 40px; font-size: 14px; }
+  footer { background: var(--gray-dark, #333333); color: #ffffff; padding: 56px 0 40px; font-size: 14px; }
   footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 24px; }
   footer a { color: #fff; }
-  .legal { width: 100%; font-size: 12px; color: var(--gray-border); margin-top: 24px; }
-  @media (max-width: 800px) {
+  .legal { width: 100%; font-size: 12px; color: var(--gray-border, #d9dcdd); margin-top: 24px; }
+  @media screen and (max-width: 800px) {
     .wrap { padding: 0 22px; }
     header.top nav a:not(.cta) { display: none; }
     .grid3, .proof, .split { grid-template-columns: 1fr; }
@@ -63,7 +64,7 @@
 <body>
 <header class="top"><div class="wrap">
   <span class="logo-placeholder" style="display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 1px dashed currentColor; font-size: 11px; letter-spacing: 0.1em;">YOUR LOGO</span>
-  <nav><a href="#stay">Stay</a><a href="#dining">Dining</a><a href="#meetings">Meetings</a><a class="cta small" href="#book">Book a room</a></nav>
+  <nav><a href="#stay">Stay</a><a href="#stay">Dining</a><a href="#book">Meetings</a><a class="cta small" href="#book">Book a room</a></nav>
 </div></header>
 
 <section class="hero" data-screen-label="Hero">

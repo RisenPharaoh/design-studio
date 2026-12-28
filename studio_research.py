@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import studio_ai
+import studio_text
 
 LIMIT = 15 * 60          # seconds one research turn may take
 MAX_PROMPT = 40000
@@ -208,7 +209,7 @@ def status(root, rid, d=None):
     d = _check_dir(d)
     f = Path(root) / d / (rid + ".json")
     try:
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = studio_text.read_json(f)
     except (OSError, ValueError):
         rec = None
     j = studio_ai.job_status(rid)

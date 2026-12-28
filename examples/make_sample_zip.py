@@ -1,6 +1,6 @@
 """Make two small sample exports, so the import can be tried without a Claude Design project of your own.
 
-    py -3.12 examples\\make_sample_zip.py [folder]
+    py -3 examples\\make_sample_zip.py [folder]
 
 writes into the folder (this one if none is given):
 

@@ -6,7 +6,7 @@ never touched. Claude Code, Codex and a local model server are stand-ins (tests/
 and FakeLLM below).
 
 Run from PowerShell (Edge's headless mode does not start from Git Bash):
-    py -3.12 -B tests\\test_public.py
+    py -3 -B tests\\test_public.py
 """
 import io
 import json
@@ -278,6 +278,17 @@ class T1Basics(unittest.TestCase):
         self.assertIn(status_of(lambda: post("file", {"project": PROJECT, "path": "../escape.txt", "content": "x"})), (400, 403))
         self.assertFalse((S["projects"] / "escape.txt").exists())
 
+    def test_a_browser_that_goes_on_is_no_fault(self):   # each picture it did not wait for wrote a screenful of errors into the studio's window
+        import socket
+        import struct
+        port = int(S["base"].rsplit(":", 1)[1])
+        for _ in range(40):
+            with socket.create_connection(("127.0.0.1", port)) as s:
+                s.sendall(b"GET /api/thumb?project=none&path=none.html HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))   # it hangs up at once
+        time.sleep(1)
+        self.assertNotIn("Exception occurred", (S["tmp"] / "server.log").read_text(encoding="utf-8", errors="replace"))
+
     def test_only_the_studios_own_pages_may_ask(self):
         """Browsers say where a request comes from: another website gets a page's pictures, styles and scripts at most, and a link the owner clicked works."""
         port = int(S["base"].rsplit(":", 1)[1])
@@ -326,6 +337,24 @@ class T2FilesAndHistory(unittest.TestCase):
         post("undo", {"project": PROJECT, "path": PAGE})
         self.assertEqual(disk(PROJECT, PAGE), before)
 
+    def test_a_copy_of_a_file_is_still_of_its_kind(self):   # "photo.png-v2" was no picture any more
+        folder = S["projects"] / PROJECT
+        for name, copy in (("photo.png", "photo-v2.png"), ("notes.v3.md", "notes.v3-v2.md"), ("Card.dc.html", "Card-v2.dc.html"), ("LICENSE", "LICENSE-v2")):
+            (folder / name).write_bytes(b"x")
+            self.addCleanup((folder / name).unlink)
+            self.assertEqual(post("duplicate", {"project": PROJECT, "path": name})["path"], copy)
+            (folder / copy).unlink()
+
+    def test_history_names_a_version_as_the_person_knows_it(self):   # Undo after Restore said "restore 20261228-001410-aef0f8"
+        page = "Restored.html"
+        for text, label in (("<h1>One</h1>", "First"), ("<h1>Two</h1>", "Larger date"), ("<h1>Three</h1>", "Another color")):
+            post("file", {"project": PROJECT, "path": page, "content": text, "label": label})
+        versions = get("history", project=PROJECT, path=page)["versions"]
+        one = next(v for v in versions if "Larger date" in v["label"])
+        post("restore", {"project": PROJECT, "path": page, "id": one["id"]})
+        label = post("undo", {"project": PROJECT, "path": page})["restored"]["label"]
+        self.assertEqual(label, 'Before: restore "Larger date"')
+
     def test_brand_check_without_a_house_brand(self):
         r = get("check", project=PROJECT, path=PAGE)
         self.assertEqual(r["problems"], [])
@@ -339,11 +368,51 @@ class T3Kinds(unittest.TestCase):
         self.assertIn("<deck-stage", text)
         self.assertTrue((S["projects"] / PROJECT / "deck-stage.js").is_file(), "the kind's component is copied beside the page")
 
+    def test_a_new_page_has_all_it_asks_for(self):
+        """Pages opened with "1 error": they linked to a style sheet that most design systems do not have, and to Claude Design's page
+        runtime, which a design system from elsewhere does not bring."""
+        def asked(project, page):
+            folder = (S["projects"] / project / page).parent
+            links = re.findall(r'<link rel="stylesheet" href="([^"]+)"|<script src="([^"]+)"', disk(project, page))
+            return [x for x in ("".join(pair) for pair in links) if not re.match(r"https?:", x) and not (folder / x).is_file()]
+        kinds = [k["key"] for k in get("kinds")["kinds"]]
+        self.assertGreater(len(kinds), 15)
+        for kind in kinds + [None]:
+            page = post("designs/new", {"project": PROJECT, "name": "New %s" % kind, **({"kind": kind} if kind else {})})["path"]
+            self.assertEqual(asked(PROJECT, page), [], kind)
+            if kind == "animation":
+                text = disk(PROJECT, page)
+                self.assertEqual([x for x in re.findall(r"M\.tween\('#(\w+)'", text) if 'id="%s"' % x not in text], [], "what the animation moves is on the page")
+        r = post("projects/new", {"name": "All it asks for", "designSystem": DS})
+        self.assertEqual(asked("All it asks for", r["page"]), [])
+        self.assertEqual(asked(DS, post("designs/new", {"project": DS, "name": "A template of its own"})["path"]), [])
+
+    def test_every_card_of_the_design_system_opens(self):   # a project made in the studio had the list of cards, and none of the pages behind them
+        folder, manifest = S["projects"] / DS, S["projects"] / DS / "_ds_manifest.json"
+        was = manifest.read_text(encoding="utf-8")
+        self.addCleanup(lambda: (manifest.write_text(was, encoding="utf-8"), shutil.rmtree(folder / "preview")))
+        (folder / "preview").mkdir()
+        (folder / "preview" / "colors.html").write_text("<h1>Colors</h1>", encoding="utf-8")
+        manifest.write_text(json.dumps(dict(json.loads(was), cards=[{"path": "preview/colors.html", "name": "Colors"}, {"path": "preview/gone.html", "name": "Gone"}])), encoding="utf-8")
+        post("projects/new", {"name": "With cards", "designSystem": DS})
+        cards = [c["path"] for c in get("manifest", project="With cards")["cards"]]
+        self.assertEqual([c.split("/")[-1] for c in cards], ["colors.html"], "only what is there")
+        self.assertTrue((S["projects"] / "With cards" / cards[0]).is_file())
+
+    def test_a_starting_page_needs_no_name_of_the_design_system(self):
+        """Each color and font of a starting page has a stand-in, for a design system that calls its own something else: the wireframes had
+        no boxes, and white words on white."""
+        for page in sorted((ROOT / "starters").glob("*.html")):
+            text = page.read_text(encoding="utf-8")
+            own = set(re.findall(r"(--[\w-]+)\s*:", text)) | {"--safe-top", "--safe-bottom"}   # its own, and those of the phone it is drawn in
+            self.assertEqual(sorted(set(re.findall(r"var\(\s*(--[\w-]+)\s*\)", text)) - own), [], page.name)
+
 
 class T4Settings(unittest.TestCase):
     def test_settings_are_checked_and_saved_nowhere(self):
         self.assertEqual(status_of(lambda: post("settings", {"engine": "nonsense"})), 400)
-        self.assertEqual(status_of(lambda: post("settings", {"own_llm": {"url": "https://api.example.com/v1"}})), 400, "local models only")
+        for elsewhere in ("https://api.example.com/v1", "http://127.example.com:8080/v1", "http://127.0.0.1.example.com/v1", "http://192.168.1.20:8080/v1"):   # names that begin with "127." were taken for this PC
+            self.assertEqual(status_of(lambda: post("settings", {"own_llm": {"url": elsewhere}})), 400, "local models only")
         post("engine/key", {"key": "test-key-never-real"})
         self.assertNotIn("test-key-never-real", json.dumps(get("settings")) + json.dumps(get("engine", fresh="1")))
         post("engine/key", {"key": ""})
@@ -447,6 +516,21 @@ class T5Engines(unittest.TestCase):
         self.assertEqual(call["tools"][:cut], ["WebSearch", "WebFetch"])
         self.assertLessEqual({"Read", "Edit", "Write", "Bash", "PowerShell"}, set(call["tools"][cut:]))
         self.assertEqual((call["brief"], call["sources"], call["loads"], call["add"]), (False, "user", "1", str(S["projects"] / PROJECT)))
+
+    def test_a_record_that_is_being_saved_is_not_missing(self):   # now and then a page's research was "not found", when it was asked for in that moment
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        import studio_research
+        root, rid, real, tries = S["tmp"] / "records", "rs-20260101-000000-0000aa", Path.read_text, []
+        studio_research._save(root, {"id": rid, "dir": studio_research._check_dir(None), "state": "done", "result": {"n": 1}})
+
+        def taken(path, *a, **k):   # what Windows says for a moment while a new file is put in the old one's place
+            tries.append(path)
+            if len(tries) < 3:
+                raise PermissionError(13, "Permission denied")
+            return real(path, *a, **k)
+        with mock.patch.object(Path, "read_text", taken):
+            self.assertEqual(studio_research.status(root, rid)["result"], {"n": 1})
 
     def test_codex(self):
         post("settings", {"codex_path": str(S["fake_codex"]), "codex_model": "test-model", "engine": "codex"})
@@ -634,6 +718,48 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
             self.assertEqual(png_pixel(data, 700, 50), (1400, 2 * h, (255, 255, 255)), "twice its size, and not what the page has at its top")
             self.assertEqual(png_pixel(data, 700, 2 * h - 8), (1400, 2 * h, (31, 111, 178)), "its border at the foot")
 
+    def test_a_phone_screen_is_as_wide_as_it_says(self):   # it was laid out 492 px wide and cut off: the browser makes no narrower window
+        """In the thumbnails and in the picture the AI is shown. Its own rules for a narrow screen hold, and it is as wide as its window says."""
+        page = S["projects"] / PROJECT / "phone.html"
+        self.addCleanup(page.unlink)
+        page.write_text("<!DOCTYPE html><title>Phone</title><meta name='studio-preview' content='390x844'><style>.b{height:844px;background:#ccc}"
+                        "@media(max-width:400px){.b{background:linear-gradient(90deg,#d0021b 50%,#1f6fb2 50%)}}</style><body style='margin:0'><div class='b' style='width:100vw'></div>", encoding="utf-8")
+        post("thumbnail", {"project": PROJECT, "path": "phone.html"})
+        data = (S["projects"] / PROJECT / ".studio/thumbs/phone.html.png").read_bytes()
+        self.assertEqual([png_pixel(data, x, 100)[2] for x in (314, 326)], [(208, 2, 27), (31, 111, 178)], "red to the middle of the 640 px, blue from there on")
+        import studio
+        studio_render = own_browser(self, "test-phone")
+        out = S["tmp"] / "phone.png"
+        studio_render.page_shot({}, int(S["base"].rsplit(":", 1)[1]), S["projects"] / PROJECT, PROJECT, "phone.html", out)
+        data = out.read_bytes()
+        self.assertEqual([png_pixel(data, x, 800) for x in (190, 200)], [(390, 844, (208, 2, 27)), (390, 844, (31, 111, 178))])
+
+    def test_what_a_page_hides_stays_hidden_and_an_element_keeps_its_ground(self):
+        page = S["projects"] / PROJECT / "hides.html"
+        self.addCleanup(page.unlink)
+        page.write_text("<!DOCTYPE html><title>Hides</title><body style='margin:0'><section class='page' style='width:400px;height:300px;background:#2e7d32'>"
+                        "<div style='position:absolute;left:100px;top:100px;width:100px;height:100px;background:#d0021b;visibility:hidden'></div>"
+                        "<b id='words' style='display:block;width:200px;height:40px;color:#fff'>White words</b></section>", encoding="utf-8")
+        z = zipfile.ZipFile(io.BytesIO(get_bytes("export/png", project=PROJECT, path="hides.html", scale=1)))
+        self.assertEqual(png_pixel(z.read(z.namelist()[0]), 150, 150), (400, 300, (46, 125, 50)), "a closed menu was in the picture")
+        data = get_bytes("export/element", project=PROJECT, path="hides.html", css="#words", w=200, h=40)
+        self.assertEqual(png_pixel(data, 390, 70)[2], (46, 125, 50), "white words were white on white")
+        # on a gradient, and through a half transparent color in one of the newer ways to write it
+        page.write_text("<!DOCTYPE html><title>Grounds</title><body style='margin:0;background:#000'>"
+                        "<div style='width:400px;height:100px;background:linear-gradient(90deg,#103a1c,#103a1c 50%,#1f6fb2 50%)'><b id='one' style='display:block;height:40px;color:#fff'>White</b></div>"
+                        "<div style='width:400px;height:100px;background:oklch(0.35 0.12 260 / 0.5)'><b id='two' style='display:block;height:40px;color:#fff'>White</b></div>", encoding="utf-8")
+        data = get_bytes("export/element", project=PROJECT, path="hides.html", css="#one", w=400, h=40)
+        self.assertEqual([png_pixel(data, x, 70)[2] for x in (380, 780)], [(16, 58, 28), (31, 111, 178)], "the gradient, where it is around the words")
+        self.assertLess(max(png_pixel(get_bytes("export/element", project=PROJECT, path="hides.html", css="#two", w=400, h=40), 780, 70)[2]), 90, "a dark ground")
+
+    def test_the_package_for_developers_says_what_its_picture_shows(self):
+        page = S["projects"] / PROJECT / "long.html"
+        self.addCleanup(page.unlink)
+        for high, says in ((5000, True), (600, False)):   # of a page that fits whole it said so too
+            page.write_text("<!DOCTYPE html><title>Long</title><body style='margin:0'><div style='height:%dpx'>A page</div>" % high, encoding="utf-8")
+            z = zipfile.ZipFile(io.BytesIO(get_bytes("export/handoff", project=PROJECT, path="long.html")))
+            self.assertEqual("shows only its top, 1200 × 1600 px" in z.read("long/HANDOFF.md").decode("utf-8"), says, high)
+
     def test_a_pdfs_links_lead_to_the_studio(self):
         """The address a page is pictured from is gone after the next start, so its links to the project's files name the studio's."""
         (S["projects"] / PROJECT / "links.html").write_text("<!DOCTYPE html><title>Links</title><p><a href='other.html'>Another page</a> <a href='#foot'>Below</a>"
@@ -643,6 +769,138 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
         at = "%s/p/%s/" % (S["base"], PROJECT.replace(" ", "%20"))
         self.assertEqual(sorted(re.findall(rb"/URI +\(([^)]*)\)", data)), sorted([(at + "other.html").encode(), (at + "drawn.html").encode(), b"https://example.com/"]))
         self.assertEqual(data[int(re.search(rb"startxref\s+(\d+)", data).group(1)):][:4], b"xref", "every part of the PDF is still where its list says")
+
+
+class T8Paper(unittest.TestCase):
+    """The PDF. Of a page that is made of sheets, each gets paper of its own size: they were cut to Letter, and an animation lost both its sides.
+    Every other page is printed as the browser does it, and nothing is left out."""
+
+    A4 = "".join("<p>Line %d of the text</p>" % n for n in range(1, 61))
+    SITE = ("<header><h1>SITENAME</h1><p>Menu of the site</p></header>%s<section><h2>PROGRAM</h2>" + "".join("<p>Paragraph %d of a page that tells what is on, and when, and where to park.</p>" % n for n in range(1, 9))
+            + "</section><footer>FOOTWORD</footer>")
+    # what the page is, the page, words that have to be on the paper. All of these come on Letter sheets
+    AS_BEFORE = [
+        ("a website with a photo", SITE % "<figure style='width:432px;height:288px;margin:0;background:#ccc'>PHOTO</figure>", "SITENAME PHOTO PROGRAM FOOTWORD"),
+        ("a website with a film", SITE % "<div style='width:1280px;height:720px;background:#ccc'>FILM</div>", "SITENAME PROGRAM FOOTWORD"),
+        ("a website with a card", SITE % "<div style='width:320px;height:200px;box-shadow:0 2px 10px #0004'>CARD</div>", "SITENAME CARD PROGRAM FOOTWORD"),
+        ("a blog", "<header>SITENAME</header><article><h1>STORY</h1>" + A4[:900] + "</article><aside>ASIDE</aside><footer>FOOTWORD</footer>", "SITENAME STORY ASIDE FOOTWORD"),
+        ("a carousel on a website", SITE % "<div style='display:flex'><div class='slide' style='flex:0 0 620px;height:260px'>CAKES</div><div class='slide' style='flex:0 0 620px;height:260px'>DOGS</div></div>", "SITENAME CAKES PROGRAM FOOTWORD"),
+        ("a body that is called a page", "<body class='page page-id-7' style='min-height:1056px'><h1>TITLE</h1><p>WORDS</p><footer>FOOTWORD</footer>", "TITLE WORDS FOOTWORD"),
+        ("words over the foot of a sheet", "<div class='page' style='width:816px;height:1056px;padding:48px'>" + A4 + "<p>LASTWORD</p></div>", "LASTWORD"),
+        ("a document that flows", "<div class='page' style='width:816px;min-height:1056px;padding:48px'>" + A4 + A4 + "<p>LASTWORD</p></div>", "LASTWORD"),
+        ("margins, and no size", "<style>@page{margin:1in}</style><section class='page' style='width:6.5in;height:5in'>ONE</section><section class='page' style='width:6.5in;height:5in'>TWO</section>", "ONE TWO"),
+        ("a footer for paper only", "<style>.foot{display:none}@media print{.foot{display:block}}</style><section class='page' style='width:700px;height:400px'>ONE</section><div class='foot'>PRINTFOOT</div>", "ONE PRINTFOOT"),
+        ("pages that only paper shows", "<style>.page{display:none;width:700px;height:400px}.page.on{display:block}@media print{.page{display:block}}</style><div class='page on'>ONE</div><div class='page'>TWO</div><div class='page'>THREE</div>", "ONE TWO THREE"),
+        ("slides that paper shows", "<style>.page{width:700px;height:400px;visibility:hidden;transition:all .5s}.on{visibility:visible}@media print{.page{visibility:visible}}</style><div class='page on'>ONE</div><div class='page'>TWO</div>", "ONE TWO"),
+        ("slides that paper makes solid", "<style>.page{width:700px;height:400px;opacity:0;transition:opacity .5s}.on{opacity:1}@media print{.page{opacity:1}}</style><div class='page on'>ONE</div><div class='page'>TWO</div>", "ONE TWO"),
+        ("sheets that flow on paper", "<style>.page{width:700px;height:400px}@media print{.page{width:auto;height:auto}}</style><div class='page'>ONE</div><div class='page'>TWO</div>", "ONE TWO"),
+        ("a wrapper as high as its words", "<div class='page' style='width:816px;height:fit-content;padding:48px'>" + A4 + A4 + "<p>LASTWORD</p></div>", "LASTWORD"),
+        ("a wrapper with all of the height there is", "<div class='page' style='width:816px;height:100%;padding:48px'>" + A4 + A4 + "<p>LASTWORD</p></div>", "LASTWORD"),
+        ("a chart under a sheet", "<section class='page' style='width:700px;height:400px'>ONE</section><svg width='220' height='90'><rect width='220' height='90' fill='#07c'/></svg>", "ONE"),
+        ("a chart of boxes under a sheet", "<section class='page' style='width:700px;height:400px'>ONE</section><div style='width:300px;height:30px;background:#07c'></div>", "ONE"),
+        ("a photo that shows through the sheets", "<div style='background:url(photo.png)'><section class='page' style='width:700px;height:400px;background:#fffa'>ONE</section></div>", "ONE"),
+        ("a gradient that shows through the sheets", "<div style='background:linear-gradient(#307,#c40)'><section class='page' style='width:700px;height:400px;background:#fff3'>ONE</section></div>", "ONE"),
+        ("a frame around a sheet", "<div style='border:12px solid #111;width:724px'><section class='page' style='width:700px;height:400px'>ONE</section></div>", "ONE"),
+        ("a ribbon over the corner of a sheet", "<div style='padding:40px'><section class='page' style='position:relative;width:700px;height:400px'>ONE<b style='position:absolute;top:-30px;left:-20px'>RIBBON</b></section></div>", "ONE RIBBON"),
+        ("a badge that lies in the box around the sheets", "<div style='position:relative;padding:30px'><section class='page' style='width:700px;height:400px'>ONE</section><section class='page' style='width:700px;height:400px'>TWO<b style='position:absolute;top:50px;right:60px'>BADGE</b></section></div>", "ONE TWO BADGE"),
+        ("a shape that lies in the box around the sheets", "<div style='position:relative;padding:30px'><section class='page' style='width:700px;height:400px'>ONE</section><section class='page' style='width:700px;height:400px'>TWO<i style='position:absolute;top:0;left:0;width:60px;height:60px;background:#c00'></i></section></div>", "ONE TWO"),
+        ("sheets with a number", "<ol style='padding:60px'><li class='page' style='width:700px;height:400px'>ONE</li><li class='page' style='width:700px;height:400px'>TWO</li></ol>", "1. ONE 2. TWO"),
+        ("a footer in the margin", "<style>@page{@bottom-center{content:'MARGINWORD'}}</style><section class='page' style='width:700px;height:400px'>ONE</section>", "ONE MARGINWORD"),
+        ("sheets in the padded box of a component", "<my-board><section class='page' style='width:700px;height:400px'>ONE</section></my-board><script>customElements.define('my-board', class extends HTMLElement { connectedCallback() {"
+         " this.attachShadow({ mode: 'open' }).innerHTML = '<div style=padding:30px><slot></slot></div>'; } });</script>", "ONE"),
+        ("numbers that a box around the sheets counts", "<style>body{counter-reset:n 4}.deck{counter-increment:n}.page{width:700px;height:400px}.page::before{content:'No. ' counter(n)}</style><div class='deck'><div class='page'>ONE</div></div><div class='deck'><div class='page'>TWO</div></div>", "ONE TWO No. 5 6"),
+        ("rules that go by the box around the sheets", "<style>.deck{container-type:inline-size}@container (min-width:300px){.page{font-size:40px}}</style><div class='deck'><section class='page' style='width:700px;height:400px'>ONE</section></div>", "ONE"),
+        ("an effect on the box around a sheet", "<div style='filter:grayscale(1)'><section class='page' style='width:700px;height:400px;background:#f60'>ONE</section></div>", ""),   # (a picture in the PDF, without words)
+        ("a thin frame around a sheet", "<div style='border:3px double #8a6d1d;width:706px'><section class='page' style='width:700px;height:400px'>ONE</section></div>", "ONE"),
+        ("words over the top of a slide", "<style>.slide{position:relative;margin:56px;width:700px;height:400px}.slide::before{content:'LABEL';position:absolute;top:-30px}</style><div class='slide'>ONE</div><div class='slide'>TWO</div>", "LABEL ONE TWO"),
+        ("small logos under a sheet", "<section class='page' style='width:700px;height:400px'>ONE</section><p>" + "<svg width='44' height='44'><rect width='44' height='44' fill='#07c'/></svg>" * 3 + "</p>", "ONE"),
+        ("a code of small boxes under a sheet", "<section class='page' style='width:700px;height:400px'>ONE</section><table>" + ("<tr>" + "<td style='width:8px;height:8px;background:#000'></td><td></td>" * 6 + "</tr>") * 9 + "</table>", "ONE"),
+        ("bars with their names under a sheet", "<section class='page' style='width:700px;height:400px'>ONE</section><div style='width:300px;height:60px;background:#07c'>BARONE</div>", "ONE BARONE"),
+        ("a screen that scrolls", "<div class='page' style='width:700px;height:400px;overflow-y:auto'>" + "<p>Row</p>" * 40 + "</div>", "Row"),
+        ("a refused page keeps its rules", "<style>:root{--c:#1d3557}.page{width:700px;height:400px;background:var(--c);background-size:cover;padding:4vh}</style><img width='120' height='60'><section class='page'>ONE</section>", "ONE"),
+        ("a title that lies on the sheet from outside", "<div style='position:relative'><section class='page' style='width:700px;height:400px'>ONE</section><h1 style='position:absolute;top:140px;left:60px'>TITLEWORD</h1></div>", "ONE TITLEWORD"),
+        ("a title slide with a name of its own", "<section class='title-slide' style='width:700px;height:400px'><h1>TITLEWORD</h1></section>" + "<section class='slide' style='width:700px;height:400px'>ONE</section>" * 2, "TITLEWORD ONE"),
+        ("a chart with a link beside the sheets", "<section class='page' style='width:700px;height:400px'>ONE</section><div><p style='width:80px;height:60px;background:#c00'></p>SALES <a href='x.html'>Source</a></div>", "ONE SALES Source"),
+        ("sheets in another order than in the file", "<div style='display:flex;flex-direction:column'>" + "".join("<section class='page' style='flex:none;width:700px;height:400px;order:%d'>%s</section>" % x for x in ((2, "SECOND"), (1, "FIRST"))) + "</div>", "FIRST SECOND"),
+        ("slides that show when paper comes", "<style>.slide{width:700px;height:400px;display:none}.on{display:block}</style><div class='slide on'>ONE</div><div class='slide'>TWO</div><script>matchMedia('print').addEventListener('change', () => document.querySelectorAll('.slide').forEach(s => s.classList.add('on')))</script>", "ONE"),
+        ("a page longer than any paper", "<div class='page' style='width:700px;height:20000px'>ONE</div>", "ONE"),
+        ("cards to cut out", "<div style='display:grid;grid-template-columns:288px 288px'>" + "".join("<div style='width:288px;height:180px'>CARD%d</div>" % n for n in range(8)) + "</div>", "CARD0 CARD7"),
+    ]
+    SHEETS = [
+        ("a table with words beside the sheets, and one on a zoomed canvas", "Three of them<div style='display:flex;gap:40px;padding:40px;zoom:.5'><section class='page' style='flex:none;width:1080px;height:1080px;background:#1f6fb2'>POSTONE</section><p>Beside</p>"
+         "<section class='page' style='flex:none;width:1080px;height:1352px'>POSTTWO</section></div><div style='position:relative'><section class='page' style='position:absolute;left:90px;top:900px;width:1280px;height:720px;transform:rotate(2deg)'>POSTTHREE</section></div>",
+         [(1080, 1080), (1080, 1352), (1280, 720)], "POSTONE POSTTWO POSTTHREE"),
+        ("slides that lie on each other", "<div style='position:relative;width:960px;height:540px'>" + "".join("<div class='slide' style='position:absolute;inset:0;width:960px;height:540px;visibility:%s'>SLIDE%d</div>" % (v, n) for n, v in enumerate(("visible", "hidden", "hidden"))) + "</div>",
+         [(960, 540)], "SLIDE0"),
+        ("sheets for a wide window: their rules and sizes stay as they are there", "<style>.page{width:1100px;height:700px}.side{display:none}@media (min-width:1000px){.side{display:block}.foot{display:none}}h1{font-size:9vw}</style>"
+         + "".join("<section class='page'><h1>SHEET%d is as WIDE</h1><p class='side'>SIDEWORD</p><p class='foot'>NARROWWORD</p></section>" % n for n in (1, 2)), [(1100, 700)] * 2, "SHEET1 SIDEWORD SHEET2 WIDE"),
+        ("bare words before the sheets count as no part", "<style>.page{width:700px;height:400px}.page:nth-child(odd){background:linear-gradient(#fff,#07c)}</style>```html<div class='page'>ONE</div><div class='page'>TWO</div>```", [(700, 400)] * 2, "ONE TWO"),
+        ("a heading whose margin lies outside of the sheet", "<section class='page' style='width:700px;height:300px'><h1>TOPWORD</h1></section><section class='page' style='width:700px;height:300px'><h1>SECOND</h1></section>", [(700, 300)] * 2, "TOPWORD SECOND"),
+        ("slides that the page shows itself before it is printed", "<style>.slide{width:700px;height:400px;display:none}.on{display:block}</style><div class='slide on'>ONE</div><div class='slide'>TWO</div><script>onbeforeprint = () => document.querySelectorAll('.slide').forEach(s => s.classList.add('on'))</script>", [(700, 400)] * 2, "ONE TWO"),
+        ("words that fade in", "<style>@keyframes in{to{opacity:1}}.page{width:700px;height:400px}h1{opacity:0;animation:in .6s .2s forwards}</style><section class='page'><h1>FADEWORD</h1></section>", [(700, 400)], "FADEWORD"),
+        ("a circle over the foot of each", "<style>.slide{position:relative;width:700px;height:400px}.slide i{position:absolute;bottom:-90px;right:-60px;width:200px;height:200px;border-radius:50%;background:#fc0}</style><div class='slide'>ONE<i></i></div><div class='slide'>TWO<i></i></div>", [(700, 400)] * 2, "ONE TWO"),
+        ("a hair over the foot of each", "<style>.slide{width:700px;height:400px;margin:40px auto}h2{height:100px;margin:0}</style>" + "<div class='slide'><h2>ONE</h2><div style='height:300.6px;background:#dde'></div></div>" * 3, [(700, 400)] * 3, "ONE"),
+        ("a circle over the foot of slides that cut it off", "<style>.slide{position:relative;width:700px;height:400px;overflow:hidden}.slide i{position:absolute;bottom:-90px;right:-60px;width:200px;height:200px;border-radius:50%;background:#fc0}</style>"
+         "<div class='slide'>ONE<i></i></div><div class='slide'>TWO<i></i></div>", [(700, 400)] * 2, "ONE TWO"),
+        ("a tint over the color of the box around it", "<div style='background:#0b1020'><section class='slide' style='width:700px;height:400px;color:#fff;background:linear-gradient(#7850ff55,transparent) center/cover'>ONE</section></div>", [(700, 400)], "ONE"),
+        ("a circle over the top of each", "<style>.page{position:relative;width:700px;height:400px;margin:120px 0}.page i{position:absolute;top:-110px;width:220px;height:220px;border-radius:50%;background:#07c}</style><div class='page'>ONE<i></i></div><div class='page'>TWO<i></i></div>", [(700, 400)] * 2, "ONE TWO"),
+        ("a watermark on every sheet", "<style>body::after{content:'PAID';position:fixed;top:40%;left:40%;font-size:60px}</style><section class='page' style='width:700px;height:400px'>ONE</section><section class='page' style='width:700px;height:400px'>TWO</section>", [(700, 400)] * 2, "ONE TWO PAID"),
+        ("a menu that only the screen has", "<style>@media print{nav{display:none}}</style><nav>Print this page now <img src='logo.png' width='90' height='60'></nav><section class='page' style='width:700px;height:400px'>ONE</section>", [(700, 400)], "ONE"),
+        ("sheets as wide as the window", "<style>.page{width:min(1100px,100vw);aspect-ratio:11/8.5;display:flex;justify-content:space-between}</style><div class='page'><b>LEFTWORD</b><b>RIGHTWORD</b></div>", [(1100, 851)], "LEFTWORD RIGHTWORD"),
+        ("a gradient that a drawing beside the sheet holds", "<svg width='0' height='0' style='position:absolute'><defs><linearGradient id='gold'><stop stop-color='#d0021b'/><stop offset='1' stop-color='#1f6fb2'/></linearGradient></defs></svg>"
+         "<section class='page' style='width:700px;height:400px'>GOLD<svg width='300' height='60'><rect width='300' height='60' fill='url(#gold)'/></svg></section>", [(700, 400)], "GOLD"),
+    ]
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import pdf_reader
+        cls.read = staticmethod(pdf_reader.read)
+
+    def printed(self, pages):
+        """{name: what its PDF holds}, two at a time (the studio has two picture browsers)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(n_and_page):
+            n, (name, text) = n_and_page
+            f = S["projects"] / PROJECT / ("paper-%d.html" % n)
+            f.write_text("<!DOCTYPE html><title>Paper</title><style>*{box-sizing:border-box}</style>" + text, encoding="utf-8")
+            self.addCleanup(f.unlink)
+            return name, self.read(get_bytes("export/pdf", project=PROJECT, path=f.name))
+        with ThreadPoolExecutor(2) as two:
+            return dict(two.map(one, enumerate(pages)))
+
+    def test_every_other_page_is_printed_as_the_browser_does_it(self):
+        made = self.printed([(name, text) for name, text, _ in self.AS_BEFORE])
+        for name, _, words in self.AS_BEFORE:
+            with self.subTest(name):
+                there = " ".join(p["words"] for p in made[name]["pages"]).split()
+                self.assertEqual({p["px"] for p in made[name]["pages"]}, {(816, 1056)}, "Letter")
+                self.assertEqual([w for w in words.split() if w not in there], [], "left out")
+
+    def test_each_sheet_gets_paper_of_its_own_size(self):
+        made = self.printed([(name, text) for name, text, _, _ in self.SHEETS])
+        for name, _, sizes, words in self.SHEETS:
+            with self.subTest(name):
+                self.assertEqual([p["px"] for p in made[name]["pages"]], sizes)
+                there = " ".join(p["words"] for p in made[name]["pages"]).split()
+                self.assertEqual([w for w in words.split() if w not in there], [], "left out")
+        self.assertGreater(made["a gradient that a drawing beside the sheet holds"]["shadings"], 0, "the gradient is gone")
+        self.assertEqual(made["bare words before the sheets count as no part"]["shadings"], 1, "only the first has the gradient")
+        self.assertIn("#0b1020", made["a tint over the color of the box around it"]["pages"][0]["fills"], "white words on white")
+        for name in ("a circle over the foot of each", "a circle over the foot of slides that cut it off"):   # on all but the last it was drawn as if it ended at the foot
+            first, last = (p["curves"] for p in made[name]["pages"])
+            self.assertEqual(first, last, name)
+            self.assertAlmostEqual(first[0], first[1], delta=2, msg=name)
+
+    def test_the_studios_own_formats(self):
+        for kind, sizes in (("animation", [(1280, 720)]), ("social", [(1080, 1080), (1080, 1351), (1080, 1920)]), ("document", [(816, 1056)])):
+            page = post("designs/new", {"project": PROJECT, "name": "Paper " + kind, "kind": kind})["path"]
+            self.assertEqual([p["px"] for p in self.read(get_bytes("export/pdf", project=PROJECT, path=page))["pages"]], sizes, kind)
+
+    def test_a_page_that_names_its_paper_gets_that(self):
+        made = self.printed([("own", "<style>@media print{@page{size:8.5in 11in;margin:0}}</style><body style='margin:0'><section class='page' style='width:612px;height:792px'>One</section>")])
+        self.assertEqual([p["px"] for p in made["own"]["pages"]], [(816, 1056)])
 
 
 class T9DeckSlideAlone(unittest.TestCase):
@@ -880,7 +1138,7 @@ class T9OnACanvas(unittest.TestCase):
         self.page("t9-slow.html", "<style>*{transition:all 1s}</style><div style='transform:translate(120px,90px) scale(.5)'><section class='page' style='width:450px;height:300px;%s'></section></div>"
                   "<img src='http://127.0.0.1:%d/a.png' style='display:none'><script>setTimeout(() => { const r = document.querySelector('section').getBoundingClientRect(); %s; }, 2500)</script>" % (self.BOX, silent.getsockname()[1], self.PLACE))
         studio_render, real = own_browser(self, "test-slow"), subprocess.run
-        with mock.patch.object(studio_render.subprocess, "run", lambda args, **k: real(["--timeout=4000" if x.startswith("--virtual-time-budget") else x for x in args], **k)):
+        with mock.patch.object(studio_render.subprocess, "run", lambda args, **k: real(["--timeout=9000" if x.startswith("--virtual-time-budget") else x for x in args], **k)):
             self.presented(studio_render, "t9-slow.html", "&now=1")
 
 

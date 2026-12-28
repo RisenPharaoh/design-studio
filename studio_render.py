@@ -1,6 +1,6 @@
 """Render pages to PNG with the PC's own Edge (or Chrome) in headless mode.
 
-Used for thumbnails (640 x 432, like Claude Design's) and for the pictures Claude is
+Used for thumbnails (640 x 432) and for the pictures Claude is
 shown before and after an AI edit. The page is loaded from the running studio, so it
 renders as in the canvas (fonts, the page runtime, React from unpkg), without what a page
 gets only there (PAGE_MAY in studio.py).
@@ -266,17 +266,19 @@ def pptx_capture(settings, port, project, rel, out_dir, fonts="brand"):
     return pages
 
 
-def print_pdf(settings, port, project, rel, out, timeout=90):
-    """The page printed to PDF by the PC's Edge, with its own print styles and paper (no header or footer)."""
+def print_pdf(settings, port, project, rel, out, timeout=90, size=None):
+    """The page printed to PDF by the PC's Edge, with its own print styles and paper (no header or footer). size: of its preview. Its sheets
+    are measured in a window as wide as the one in the editor; without that, Edge took the size of the window it had had last."""
     browser = find_browser(settings)
     if not browser:
         raise RuntimeError("No Edge or Chrome found.")
     out, url = Path(out), page_url(port, project, rel, extra="&print=1")
+    wide, high = size or (1200, 800)
     profile = _slots.get()
     try:
         subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                         "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
-                        "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url],
+                        "--window-size=%d,%d" % (wide + 24, high + 92), "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url],   # (with the frame of a window)
                        capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     finally:
         _slots.put(profile)
@@ -338,6 +340,7 @@ LOWEST = 120   # px: the window's own frame takes 92, and Edge hangs when that l
 # px of a whole picture. Edge draws into 512 MB, and a page that changes just before its picture is in there twice. Of a page of 8,000 px at
 # three times its size (86 million px) the foot was missing in 8 pictures of 20, so one that is larger than this gets more room
 LARGE = 4e7
+NARROW = 500   # px: on Windows the browser lays a page out no narrower than 492, whatever window is asked for: the right of a phone screen (390) was cut off
 NARROWEST = 50   # px: the studio asks for no window narrower than this, so a narrow picture (an icon's) is cut from a wider one
 
 
@@ -416,7 +419,8 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
     what a page or its host-shim.js changes then has to be drawn first: without --run-all-compositor-stages-before-draw a part of a
     picture was missing now and then (3 of 10 pictures of one wide, low card). A page can stall that mode
     (some heavy 3D pages never finish loading in it, though they draw at once in real time): when no picture comes,
-    the stuck browser is stopped and the page is pictured once more in real time, as soon as it has loaded."""
+    the stuck browser is stopped and the page is pictured once more in real time, as soon as it has loaded, or after 12 seconds if a
+    file of it never comes. The browser's start counts too: with 3 seconds, a busy PC pictured its empty window."""
     browser = find_browser(settings)
     if not browser:
         raise RuntimeError("No Edge or Chrome found for rendering (set browser_path in studio-settings.json).")
@@ -424,6 +428,8 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
     out.parent.mkdir(parents=True, exist_ok=True)
     width, height = int(width), int(height)
     across, down = max(NARROWEST, width, int(window)), max(LOWEST, height)
+    if across < NARROW and re.search(r"[?&](picture=1|still=)", url) and not re.search(r"[?&](only|el)=", url):   # (one page or one element alone keeps the size it is told)
+        url += "&narrow=%d,%d" % (across, down)   # (route_get in studio.py puts it in a frame)
     tmp = out.with_name(out.stem + "." + os.urandom(3).hex() + ".render-tmp.png")   # two renders of one page never share it
     profile = _slots.get()
     once = None   # the real-time attempt's own profile: the stopped browser may have left the slot's profile locked
@@ -435,7 +441,7 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
                 prof, timing = profile, ["--virtual-time-budget=%d" % budget_ms, "--run-all-compositor-stages-before-draw"]
             else:
                 once = Path(tempfile.mkdtemp(prefix="design-studio-render-once-"))
-                prof, timing = once, ["--timeout=%d" % max(3000, min(int(budget_ms), 8000))]
+                prof, timing = once, ["--timeout=%d" % max(12000, int(budget_ms))]
             args = [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                     "--no-default-browser-check", "--disable-extensions", *kept_apart(url), "--mute-audio", "--user-data-dir=" + str(prof),
                     "--window-size=%d,%d" % (across, down), *timing]

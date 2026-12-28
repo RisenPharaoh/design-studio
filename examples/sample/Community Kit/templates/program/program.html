@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- @template name="Program" description="A timed list for the day" -->
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Program</title>
+<meta name="studio-preview" content="816x1056">
+<link rel="stylesheet" href="../../colors_and_type.css">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{width:816px;height:1056px;overflow:hidden;font-family:var(--font-sans);color:var(--ink);background:var(--paper)}
+.page{position:relative;width:816px;height:1056px;overflow:hidden;background:var(--paper)}
+.band{position:absolute;left:0;right:0;top:0;height:230px;background:var(--sun)}
+.band h1{position:absolute;left:62px;top:96px;margin:0;font:700 84px/1 var(--font-display);color:var(--ink)}
+.band p{position:absolute;left:66px;top:62px;margin:0;font:700 17px/1 var(--font-sans);letter-spacing:.3em;color:var(--ink)}
+.list{position:absolute;left:62px;right:62px;top:290px}
+.row{display:flex;align-items:baseline;gap:28px;padding:15px 0;border-bottom:2px dotted var(--ink)}
+.row time{flex:none;width:130px;font:700 36px/1 var(--font-display);color:var(--green)}
+.row b{display:block;font:700 30px/1.15 var(--font-sans)}
+.row i{display:block;margin-top:4px;font:400 19px/1.35 var(--font-sans);font-style:normal;color:#4A5A54}
+.note{position:absolute;left:62px;right:62px;bottom:48px;padding:16px 22px;background:var(--cream);border-left:8px solid var(--berry);font:400 20px/1.4 var(--font-sans)}
+</style>
+</head>
+<body>
+<div class="page">
+<div class="band">
+<p>SATURDAY, JUNE 14</p>
+<h1>Program</h1></div>
+<div class="list">
+<div class="row">
+<time>11:00</time>
+<div><b>Opening</b><i>The fair opens with a welcome from the chair of the village hall committee</i></div></div>
+<div class="row">
+<time>11:30</time>
+<div><b>Dog show</b><i>Best trick, waggiest tail and the dog most like its owner</i></div></div>
+<div class="row">
+<time>12:30</time>
+<div><b>Cake judging</b><i>Bring your cake to the tea tent by half past eleven</i></div></div>
+<div class="row">
+<time>2:00</time>
+<div><b>Tug of war</b><i>Four teams of eight. The winners keep the rope for a year</i></div></div>
+<div class="row">
+<time>3:00</time>
+<div><b>Raffle draw</b><i>Tickets are on sale at every stall</i></div></div>
+<div class="row">
+<time>3:45</time>
+<div><b>Thank you</b><i>A word of thanks, then everyone helps to tidy up</i></div></div></div>
+<div class="note">The tea tent is open all day. Everything on the green is free; stalls take cash and cards.</div></div>
+</body>
+</html>

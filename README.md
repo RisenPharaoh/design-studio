@@ -4,12 +4,18 @@ Open your Claude Design projects on your own PC and keep working on them, with C
 
 Standalone Claude Design (claude.ai/design) closed on December 14, 2026. Claude Design continues inside Claude, and [Anthropic's guide](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude) says how to move an old project there or download it. Design Studio is for projects you downloaded as ZIPs and want to keep working on as files on your own PC. It opens them unchanged, renders their pages with the page runtime each export already carries (`support.js`), and gives you the editing tools around them: a project chat that changes the files, Tweaks, comments, version history with Undo, print and PDF, PowerPoint and PNG export, and more.
 
-> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. It is modelled on Claude Design: its look and its tools follow claude.ai/design as it was in early December 2026, and its template names and some of its wording come from there, partly from the site's styles and client code. Its code was written for this project, except where the credits below say otherwise.
+![The home page: projects as a contact sheet, and the bar that starts a new page](docs/home.png)
+
+![A page in the editor: the tools beside it, and the look of the selected words at the right](docs/editor.png)
+
+The projects in the pictures are made up. The village fair comes with the studio, so you can try it without a ZIP of your own.
+
+> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. The versions up to v0.1.3 were modelled on Claude Design's look and wording. This one has its own. Its code was written for this project, except where the credits below say otherwise.
 
 ## What you need
 
 - Windows 10 or 11.
-- Python 3.10 or newer (3.12 recommended). The commands below and `Start Design Studio.bat` say `-3.12`: put the version you have there. Standard library only: nothing to `pip install` for the core.
+- Python 3.10 or newer, from [python.org](https://www.python.org/downloads/windows/). Standard library only: nothing to `pip install` for the core. (`py -3` in the commands below is the newest Python 3 on your PC.)
 - Microsoft Edge (or Chrome), used headless for thumbnails, page pictures, PDF and PowerPoint export.
 - For the AI chat, one of these engines (choose it in **Settings › AI engine**):
   - **Claude Code** 2.1.314 or newer, signed in (`claude auth login`). The studio also finds the copy inside the Claude desktop app. **Settings › AI engine** shows which one it uses and its version. To update it: `claude update`, or `winget upgrade Anthropic.ClaudeCode`, `npm install -g @anthropic-ai/claude-code@latest` or an update of the desktop app, depending on how it was installed.
@@ -19,16 +25,20 @@ Standalone Claude Design (claude.ai/design) closed on December 14, 2026. Claude 
 
 ## Start it
 
+Press **Code › Download ZIP** on GitHub, unpack the ZIP and double-click `Start Design Studio.bat`. Or, if you have Git, type this in PowerShell:
+
 ```
 git clone https://github.com/RisenPharaoh/design-studio.git
 cd design-studio
-py -3.12 studio.py --open
+py -3 studio.py --open
 ```
 
-It listens only on this PC, at `http://127.0.0.1:8765/` (and, for taking pictures of pages, on one more port for each project), unless you turn on phone access. Projects live in `projects/` (not in git). To bring in a Claude Design export, use **Import a Claude Design export…** at the foot of the home page, or:
+**No ZIP from Claude Design at hand?** Press **Try it with a sample** on the first screen. It brings in two made-up projects from `examples/sample`: a village fair with a poster, slides, a website and an animation, and the design system they follow, so you can look around, change them and start pages of your own.
+
+It listens only on this PC, at `http://127.0.0.1:8765/` (and, for taking pictures of pages, on one more port for each project), unless you turn on phone access. Projects live in `projects/` (not in git). To bring in a Claude Design export, paste its path into **Bring in a ZIP** at the top of the home page (the strip can be folded away, and stays folded), or:
 
 ```
-py -3.12 studio.py --import "C:\path\to\Claude Design projects.zip"
+py -3 studio.py --import "C:\path\to\Claude Design projects.zip"
 ```
 
 Is the ZIP from someone else? Read [What to trust](#what-to-trust) before you open its pages.
@@ -45,24 +55,26 @@ The ZIP may be your only copy, so an import tells you what it did with it:
 
 Links inside the pages are not rewritten, so a page that links to a renamed file needs that link changed. Keep the ZIP until you have looked through your projects.
 
-No export at hand? Make two small ones with made-up content, and try them in a folder of their own:
+The studio was built with ZIPs from standalone Claude Design. Those that Claude makes now are laid out a little differently (the page runtime lies in a folder `_runtime`), and nobody has tried one here yet. If you do, please [say how it went](https://github.com/RisenPharaoh/design-studio/issues).
+
+To see what an import does with awkward names, make two small ZIPs with made-up content, and try them in a folder of their own:
 
 ```
-py -3.12 examples\make_sample_zip.py trial
-py -3.12 studio.py --projects trial\projects --import "trial\Sample designs.zip"
-py -3.12 studio.py --projects trial\projects --open
+py -3 examples\make_sample_zip.py trial
+py -3 studio.py --projects trial\projects --import "trial\Sample designs.zip"
+py -3 studio.py --projects trial\projects --open
 ```
 
-`Start Design Studio.bat` starts it with a console window; `launch.pyw` (run with `pythonw`) starts it hidden and opens it in its own app window, which is what a desktop shortcut should run. **Quit** in the top bar stops it.
+`Start Design Studio.bat` starts it with a console window; `launch.pyw` (run with `pythonw`) starts it hidden and opens it in its own app window, which is what a desktop shortcut should run. **Quit** (at the foot of the rail on the home page, at the top right in the editor) stops it.
 
 ## What it does
 
-- **Home page**: a composer ("What should we create?") with the design system's templates and Claude Design's kinds (Slides, Document, Animation, 3D object, HTML email, Landing page, Social media, Data visualization and more), then your projects, design systems and templates as a table or grid, with search, groups, favorites and an archive. A **Settings** tab holds the AI engine and the other settings.
-- **Editing**: Interact, Select, Text (type straight into the page), Edit (font, colour, spacing, size, with the design system's tokens), Comment (pinned notes and threads), Markup (draw on the page and send it to the AI), and a sketch pad.
+- **Home page**: the sections (Projects, Design systems, Templates, Settings) stand in a rail at the left. Your projects lie on a light table as a contact sheet, each a proof with crop marks, its picture and a line saying how many pages it has and when it was opened; a table with sorting, groups, favorites and an archive is one press away, and so are search and a filter. **Bring in a ZIP** brings a Claude Design export in. The bar at the foot starts a page: a line of text, a format (17 of them: Slides, Document, Flier, App screens, Landing page, Social media, Animation, 3D object and more), a template or a skill, the design system, where to save it, and the model. Light by default; the sun or moon button switches to dark.
+- **Editing**: the page lies on the table as a sheet with crop marks, and a line above it says what it is and when it was saved. A strip of tools stands beside it, each with its key: Interact (I), Select (V), Text (T, type straight into the page), Comment (C, pinned notes and threads) and Markup (M, draw on the page and send it to the AI). Edit (E: font, color, spacing, size, with the design system's tokens) is a tab on the right. A sketch pad, to draw a layout by hand, opens from the start bar and from the chat's plus button.
 - **Chat**: several chats per project, each continuing its own conversation. A message carries the open page, the selected element, comments and attached files; the AI may answer, change files or make new pages, sees the page before and after, and checks its own work. Every text file it changes keeps its earlier version, so Undo steps back one message. Pictures it overwrites or deletes are not kept. Questions come back as a small form; next steps as buttons.
-- **Tweaks**: a page's props as controls, as in Claude Design's own panel; changes can be saved into the page.
+- **Tweaks**: a page's props as controls; changes can be saved into the page.
 - **History**: every change to a page or another text file keeps the version before it, with a picture; compare, preview and restore.
-- **Output**: print and PDF at true paper size, PNG per page or element, PowerPoint (pictures, or editable text), one standalone HTML file, a hand-off ZIP for developers, the project ZIP, and MP4 video of animations.
+- **Output**: print and PDF at true size (a slide, a poster or a social post gets paper of its own size), PNG per page or element, PowerPoint (pictures, or editable text), one HTML file (charts, 3D and React still need the internet), a ZIP for developers, the project ZIP, and MP4 video of animations.
 - **Phone access**: turn it on to use the studio from a phone on the same Wi-Fi, paired by QR code.
 
 ## AI engines
@@ -98,8 +110,8 @@ Each project follows its own design system's `CLAUDE.md`, `SKILL.md` and `README
 
 - `studio.py`: the local server (standard library only); `studio_ai.py`: the AI engines, the local model's tool loop and the record of who made each file; `studio_engines.py`: Codex, your own model and its sealed key; `studio_brand.py`: the house brand (none as shipped).
 - `studio_text.py`: how the text files of a project are read and written. A page saved as UTF-8, UTF-8 with a byte order mark, UTF-16 or windows-1252 keeps its encoding and its line ends when you change it by hand or with the studio's own engines (the Claude API, your own model). When you add a letter its encoding has no place for, or change a UTF-8 page that has a few letters of another encoding in it, the studio saves the whole file as UTF-8 and tells you. Claude Code and Codex write a file themselves: the studio keeps the version before, so Undo gives it back, and says if letters were lost.
-- `studio_render.py`: headless rendering; `studio_kinds.py` and `starters/`: the kinds and the files they start from; `studio_pptx.py`, `studio_qr.py`, `studio_research.py`, `studio_skills.py`: PowerPoint, QR codes, a page's web research, skills from GitHub.
-- `app/`: the editor (`index.html`, `studio.js`, `studio.css`) and `host-shim.js`, injected into pages shown in the canvas.
+- `studio_render.py`: headless rendering; `studio_kinds.py` and `starters/`: the formats and the files they start from; `examples/sample`: the sample projects; `studio_pptx.py`, `studio_qr.py`, `studio_research.py`, `studio_skills.py`: PowerPoint, QR codes, a page's web research, skills from GitHub.
+- `app/`: the editor (`index.html`, `studio.js`, `studio.css`), the presenter's window (`presenter.html`) and `host-shim.js`, injected into pages shown in the canvas. All colors are written once, in the two lists at the top of `studio.css` (light and dark, the same names in both); the type is Bahnschrift, Segoe UI and Cascadia Mono, which Windows has.
 - `prompts/assistant.md`: the design assistant's brief.
 - `studio-settings.json` (made on first save, not in git): port, engine, model and the engines' settings.
 - `projects/` (not in git): your projects. Each keeps its history, chats, comments and requests in its own `.studio/` folder.
@@ -109,18 +121,30 @@ Each project follows its own design system's `CLAUDE.md`, `SKILL.md` and `README
 `tests/test_public.py` starts a second studio in sandbox mode on a temporary folder (its own sample design system and project), drives it through its HTTP API, and never touches your projects, settings or running studio. It uses stand-ins for Claude Code, Codex and a local model server, so no account is needed. Run it from PowerShell (Edge's headless mode does not start from Git Bash):
 
 ```
-py -3.12 -B tests\test_public.py
+py -3 -B tests\test_public.py
 ```
 
 `tests/test_archives.py` checks import, edit, undo and export on the files alone, byte for byte. It needs no server or browser, takes seconds and runs on any system with Python 3.10 or newer:
 
 ```
-py -3.12 -B tests\test_archives.py
+py -3 -B tests\test_archives.py
+```
+
+`tests/test_look.py` checks how the studio looks and how it answers the keyboard: it opens the home page, a project and a page in Edge or Chrome without a window and fails on a script error or a missing control; it reads `app/studio.css` to check that light and dark have the same colors, that every pair of text and ground reaches 4.5 to 1 (3 to 1 for a control's border and a focus ring), that the error color is never taken for the mark, that no color is written outside the two lists and that no type is smaller than 11 px; and it drives the editor through the browser's debugging port, with real key presses, to check that a dialog takes the keyboard and gives it back, that a menu stays inside the window, that a form of questions keeps its picks, that comments from two windows both stay, and that the Edit tab offers only a page's own colors. Run it from PowerShell:
+
+```
+py -3 -B tests\test_look.py
+```
+
+`tests/test_editor.py` uses the editor like a person does, with real clicks and keys: changes, notes and messages that are not saved are asked about or stay where they are, Back goes back page by page, comments stay with their words, slides and animations do what their buttons say, and no name or button is cut off. Run it from PowerShell:
+
+```
+py -3 -B tests\test_editor.py
 ```
 
 ## Contributing
 
-Issues and pull requests are welcome. Keep the core on Python's standard library, keep the editor dependency-free, and add a test for what you change: to `tests/test_archives.py` for ZIPs, to `tests/test_public.py` for the rest.
+Issues and pull requests are welcome. Keep the core on Python's standard library, keep the editor dependency-free, and add a test for what you change: to `tests/test_archives.py` for ZIPs, to `tests/test_look.py` for how it looks, to `tests/test_editor.py` for what people do in the editor, to `tests/test_public.py` for the rest. A new color goes into both lists in `app/studio.css`, with its name in each, and a new pair of colors into the contrast test.
 
 ## License
 

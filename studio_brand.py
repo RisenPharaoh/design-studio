@@ -54,12 +54,12 @@ STARTER_PAGE = """<!DOCTYPE html>
 </head>
 <body>
 <x-dc>
-<!-- @template name="New page" description="Letter page from the design system: replace the headline and copy, or ask Claude in the chat to build the piece" -->
+<!-- @template name="New page" description="Letter page from the design system: replace the headline and copy, or ask Claude in the chat to build the page" -->
 <helmet>
   <link rel="stylesheet" href="{base}colors_and_type.css">
   <link rel="stylesheet" href="{base}styles.css">
   <style>
-    html, body { margin: 0; background: #eceae3; }
+    html, body { margin: 0; background: #e2e6eb; }
     * { box-sizing: border-box; }
     .stack { display: flex; justify-content: center; padding: 28px 0; }
     @page { size: letter portrait; margin: 0; }
@@ -75,7 +75,7 @@ STARTER_PAGE = """<!DOCTYPE html>
   <article class="page" style="width: 612px; height: 792px; background: var(--paper, #ffffff); box-shadow: 0 14px 40px rgba(64,64,65,0.14); position: relative; overflow: hidden; display: flex; flex-direction: column; font-family: var(--font-sans, system-ui, sans-serif); color: var(--gray-dark, #333333);">
     <div style="position: relative; padding: 48px 48px 0;">
       <h1 style="font-family: var(--font-display, Georgia, serif); font-style: normal; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--gray-dark, #333333); letter-spacing: 0; margin: 0;">New page.</h1>
-      <p style="font-family: var(--font-display, Georgia, serif); font-style: italic; font-weight: 400; font-size: 15px; line-height: 1.4; color: var(--gray-dark, #333333); margin: 12px 0 0;">Replace this line, or ask Claude in the chat to build the piece.</p>
+      <p style="font-family: var(--font-display, Georgia, serif); font-style: italic; font-weight: 400; font-size: 15px; line-height: 1.4; color: var(--gray-dark, #333333); margin: 12px 0 0;">Replace this line, or ask Claude in the chat to build the page.</p>
     </div>
     <div style="position: relative; padding: 24px 48px 0; flex: 1;">
       <p style="font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; line-height: 1.6; color: var(--gray-dark, #333333); margin: 0; max-width: 440px;">Body copy goes here, in the design system's body type.</p>

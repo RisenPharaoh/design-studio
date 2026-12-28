@@ -28,7 +28,8 @@
     const opt = body === undefined ? {} : {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio': '1' }, body: JSON.stringify(body)
     };
-    const r = await fetch('/api/' + path, opt);
+    const ask = () => fetch('/api/' + path, opt);
+    const r = await (body !== undefined ? ask() : ask().catch(() => new Promise(go => setTimeout(go, 400)).then(ask)));   // (a question that got lost on the way is asked once more)
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       const older = /^unknown API /.test(j.error);   // the files here are an update's, the studio that runs is the one from before
@@ -67,7 +68,7 @@
     const d = new Date(t * 1000);
     return d.toLocaleDateString(undefined, d.getFullYear() === new Date().getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
   }
-  // Line icons for the editor's controls (drawn for the studio: 24-unit grid, stroked in the text colour)
+  // Line icons for the editor's controls (drawn for the studio: 24-unit grid, stroked in the text color)
   const ICONS = {
     plus: 'M12 5v14M5 12h14',
     send: 'M12 19V5M6 11l6-6 6 6',
@@ -86,15 +87,76 @@
     sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
     moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
     phone: 'M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM11 18.5h2',
+    search: 'M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5',
+    grid: 'M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z',
+    list: 'M4 7h16M4 12h16M4 17h16',
+    star: 'M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z',
+    more: 'M5 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM19 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+    undo: 'M9 7L4.5 11.5 9 16M5 11.5h9a5 5 0 0 1 0 10h-2',
+    redo: 'M15 7l4.5 4.5L15 16M19 11.5h-9a5 5 0 0 0 0 10h2',
+    external: 'M14 4h6v6M20 4l-8 8M18 14v5H5V6h5',
+    chevup: 'M6 15l6-6 6 6',
+    left: 'M15 6l-6 6 6 6',
+    close: 'M6 6l12 12M18 6L6 18',
+    interact: 'M9 11V5.5a1.5 1.5 0 0 1 3 0V11M12 10.5V9a1.5 1.5 0 0 1 3 0v2M15 11a1.5 1.5 0 0 1 3 0v3.5c0 3.5-2 6-5.5 6-2.5 0-4-1-5.5-3.5L5 13.5c-.6-1 .6-2 1.6-1.2L9 14',
+    select: 'M5 3.5l13 7-5.5 1.8L10.5 18z',
+    text: 'M5 6V4.5h14V6M12 4.5V19.5M9 19.5h6',
+    comment: 'M4.5 5.5h15v10h-7l-4.5 4v-4h-3.5z',
+    pencil: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z',
+    reload: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v5h-5',
+    warning: 'M12 4l9 16H3zM12 10v4.5M12 17.5h.01',
+    folder: 'M3.5 6.5h6l2 2.5h9v9.5h-17z',
+    folderopen: 'M3.5 18.5v-12h6l2 2.5h8V11M3.5 18.5l2.4-7.5H22l-2.4 7.5z',
+    page: 'M6 3.5h12v17H6zM9 8h6M9 12h6M9 16h3',
+    code: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 16.5h4',
+    check: 'M5 12.5l4.5 4.5L19 7.5',
+    line: 'M5 19L19 5',
+    arrow: 'M5 19L19 5M10 5h9v9',
+    box: 'M5 6h14v12H5z',
+    oval: 'M12 5.5c4.4 0 8 2.9 8 6.5s-3.6 6.5-8 6.5-8-2.9-8-6.5 3.6-6.5 8-6.5z',
+    note: 'M5 5h14v10l-4 4H5zM15 19v-4h4',
+    eyedrop: 'M14.5 6.5l3 3M16 4.5l3.5 3.5 1.5-1.5a2.5 2.5 0 0 0-3.5-3.5zM15 8.5l-9 9V20h2.5l9-9',
+    nocolor: 'M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM6.7 17.3L17.3 6.7',
+    minus: 'M5 12h14',
   };
-  function ico(name, size) {
+  const FILLED = new Set(['more']);   // icons drawn as solid shapes
+  // opts: { fill: true } for a solid shape (a favorite star), { sw: 1.5 } for a lighter line (the tool icons)
+  function ico(name, size, opts) {
+    opts = opts || {};
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', size || 15); s.setAttribute('height', size || 15);
-    s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '1.7');
+    s.setAttribute('fill', opts.fill || FILLED.has(name) ? 'currentColor' : 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', String(opts.sw || 1.7));
     s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.setAttribute('aria-hidden', 'true');
     s.classList.add('ico');
     const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', ICONS[name] || ''); s.append(p);
     return s;
+  }
+  // The icons of the page's own buttons: data-ico="name" puts one in front of the label, data-ico-after="name" behind it,
+  // data-ico-size="20" sets its size. The page then holds no glyphs that depend on a font.
+  function icoAll(root) {
+    for (const b of $$('[data-ico], [data-ico-after]', root)) {
+      if (b.dataset.icoDone) continue;
+      b.dataset.icoDone = '1';
+      const size = +b.dataset.icoSize || 15;
+      if (b.dataset.ico) b.prepend(ico(b.dataset.ico, size, { sw: size >= 18 ? 1.5 : 1.7 }));
+      if (b.dataset.icoAfter) b.append(ico(b.dataset.icoAfter, Math.min(size, 13)));
+    }
+  }
+  icoAll(document);
+  // A row that is pressed to open something works from the keyboard too. A "link" goes to an address in the studio:
+  // Tab reaches it and Enter follows it (a row may hold a button of its own: a key pressed on that is its own).
+  // A folder is a button that opens and folds: Enter and Space.
+  function asLink(node, current) {
+    node.tabIndex = 0; node.setAttribute('role', 'link');
+    if (current) node.setAttribute('aria-current', 'page');
+    node.addEventListener('keydown', e => { if (e.target === node && e.key === 'Enter') { e.preventDefault(); node.click(); } });
+    return node;
+  }
+  function asButton(node, expanded) {
+    node.tabIndex = 0; node.setAttribute('role', 'button');
+    if (expanded != null) node.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    node.addEventListener('keydown', e => { if (e.target === node && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); node.click(); } });
+    return node;
   }
   // Claude's replies as formatted text: paragraphs, headings, lists, tables, quotes, code, bold, italic and links.
   // Built as elements from the text (never as HTML), so nothing in a reply can run or restyle the studio.
@@ -182,6 +244,7 @@
   const encPath = p => p.split('/').map(encodeURIComponent).join('/');
   const pageUrl = (project, path) => '/p/' + encodeURIComponent(project) + '/' + encPath(path);
   const isHtml = p => /\.html?$/i.test(p || '');
+  const SHOWN_RE = /\.(png|jpe?g|jfif|gif|webp|avif|bmp|ico|svg|pdf|mp4|m4v|webm|mov|mp3|m4a|wav|ogg)$/i;   // what the browser itself can show
   const TEXT_RE = /\.(html?|jsx?|mjs|tsx?|css|json|md|txt|svg|xml|csv|ya?ml|py)$/i;
   const isText = p => TEXT_RE.test(p || '') || /(^|\/)CLAUDE\.md$/.test(p || '');
   const decoder = document.createElement('textarea');
@@ -191,19 +254,52 @@
   const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
   // onClose runs however the dialog closes (its buttons, Close, Esc, a click outside), so a question always gets an answer.
-  let modalOnClose = null;
+  // The keyboard goes into a dialog when it opens (its first field, else its first button, else Close), Tab stays inside
+  // it, the parts behind it cannot be reached, and the keyboard returns to the part that opened it when it closes.
+  let modalOnClose = null, modalOpener = null;
+  let menuAnchor = null, menuAnchorAt = 0;   // the part that opened the last menu, so a dialog that a menu entry opens can give the keyboard back to it
+  const BEHIND_MODAL = ['#top', '#home', '#workspace', '#phoneBar'];
+  // the parts a person can reach with Tab inside a part of the page, in order (a radio only if it is the one Tab stops on)
+  function tabStops(root) {
+    return $$('a[href], button, input, select, textarea, summary, [tabindex]', root).filter(e => {
+      if (e.disabled || e.tabIndex < 0 || e.type === 'hidden' || e.closest('[hidden]') || !(e.offsetWidth || e.offsetHeight || e.getClientRects().length)) return false;
+      if (e.type === 'radio' && e.name) { const same = $$('input[type=radio]', root).filter(x => x.name === e.name); return e.checked || !same.some(x => x.checked); }
+      return true;
+    });
+  }
+  function modalFocus() {
+    const stops = tabStops($('#modalBody'));
+    const field = stops.find(e => /^(INPUT|TEXTAREA)$/.test(e.tagName) && !/^(checkbox|radio|button|submit|file)$/.test(e.type));
+    (field || stops.find(e => e.tagName === 'SELECT') || stops[0] || $('#modalClose')).focus();
+  }
+  function modalTab(e) {
+    const list = tabStops($('#modal .modal-box')), i = list.indexOf(document.activeElement);
+    if (!list.length) e.preventDefault();
+    else if (e.shiftKey && i <= 0) { e.preventDefault(); list[list.length - 1].focus(); }
+    else if (!e.shiftKey && (i < 0 || i === list.length - 1)) { e.preventDefault(); list[0].focus(); }
+  }
   function modalOpen(title, body, onClose) {
     const prev = modalOnClose; modalOnClose = null;
     if (prev) prev();
+    const m = $('#modal');
+    const on = document.activeElement;
+    if (m.hidden) modalOpener = on && on !== document.body && !on.closest('[hidden]') ? on
+      : menuAnchor && menuAnchor.isConnected && Date.now() - menuAnchorAt < 1500 ? menuAnchor : null;   // (from a menu entry: the part that opened the menu)
     $('#modalTitle').textContent = title;
-    $('#modal .modal-box').classList.remove('wide');
+    $('#modal .modal-box').classList.remove('wide', 'narrow');
     const b = $('#modalBody'); b.innerHTML = ''; b.append(body);
-    $('#modal').hidden = false;
+    m.hidden = false;
+    BEHIND_MODAL.forEach(s => { const e = $(s); if (e) e.inert = true; });
     modalOnClose = onClose || null;
+    // (after the caller has had its turn: a dialog that puts the keyboard in a field of its own keeps that)
+    setTimeout(() => { if (!m.hidden && !m.contains(document.activeElement)) modalFocus(); }, 0);
   }
   function modalClose() {
     $('#modal').hidden = true;
+    BEHIND_MODAL.forEach(s => { const e = $(s); if (e) e.inert = false; });
     const f = modalOnClose; modalOnClose = null;
+    const back = modalOpener; modalOpener = null;
+    if (back && back.isConnected && !back.closest('[hidden]') && (back.offsetWidth || back.offsetHeight)) { try { back.focus({ preventScroll: true }); } catch (e) { /* it is gone */ } }
     if (f) f();
   }
   function askText(title, value, okLabel, suggestions, note) {
@@ -213,9 +309,10 @@
       if (list) input.setAttribute('list', 'askTextList');
       const ok = el('button', { class: 'primary', text: okLabel || 'OK', onclick: () => { resolve(input.value); modalClose(); } });
       const cancel = el('button', { text: 'Cancel', onclick: () => { resolve(null); modalClose(); } });
-      input.addEventListener('keydown', e => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') cancel.click(); });
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } if (e.key === 'Escape') cancel.click(); });   // (the same Enter must not answer the next question)
       modalOpen(title, el('div', {}, note ? el('p', { class: 'small muted', text: note }) : null, input, list,
         el('div', { class: 'row end', style: { marginTop: '10px' } }, cancel, ok)), () => resolve(null));
+      $('#modal .modal-box').classList.add('narrow');   // a question is a small box
       setTimeout(() => { input.focus(); input.select(); }, 0);
     });
   }
@@ -224,6 +321,19 @@
       const ok = el('button', { class: 'primary', text: okLabel || 'OK', onclick: () => { resolve(true); modalClose(); } });
       const cancel = el('button', { text: 'Cancel', onclick: () => { resolve(false); modalClose(); } });
       modalOpen(title, el('div', {}, el('p', { text }), el('div', { class: 'row end' }, cancel, ok)), () => resolve(false));
+      $('#modal .modal-box').classList.add('narrow');
+    });
+  }
+
+  // Something was changed and not saved, and the person moves on: true saves it, false drops it, null (Esc, a click outside) is
+  // neither, and they stay where they are. The keyboard is on Save: Enter keeps the work.
+  function askKeep(title, text, keepLabel) {
+    return new Promise(resolve => {
+      const keep = el('button', { class: 'primary', text: keepLabel, onclick: () => { resolve(true); modalClose(); } });
+      const drop = el('button', { text: 'Discard', onclick: () => { resolve(false); modalClose(); } });
+      modalOpen(title, el('div', {}, el('p', { text }), el('div', { class: 'row end' }, drop, keep)), () => resolve(null));
+      $('#modal .modal-box').classList.add('narrow');
+      keep.focus();
     });
   }
 
@@ -249,53 +359,88 @@
     location.hash = project ? '/p/' + encodeURIComponent(project) + (path ? '/' + encPath(path) : '') : '/';
   }
   window.addEventListener('hashchange', route);
-  window.addEventListener('beforeunload', e => { if (S.codeDirty) { e.preventDefault(); e.returnValue = ''; } });   // closing or reloading the window
+  window.addEventListener('beforeunload', e => { if (S.codeDirty || edDirty() || S.kept || notesDirty()) { e.preventDefault(); e.returnValue = ''; } });   // closing or reloading the window
+  // the skip link, first stop of the keyboard: over the bar (at home, the rail) to what the screen is for
+  $('#skipLink').onclick = () => {
+    const to = !$('#workspace').hidden
+      ? (!$('#frameWrap').hidden ? frame : $('#overview .ov-card') || $('#pageList .pl-item'))
+      : $('#projectGrid .proof a.title') || $('#homeList .hm-row') || $('#homeList button, #homeList input, #homeList select') || $('#projectFilter');
+    if (to) to.focus();
+  };
   function clearCommentDraft() { const p = document.getElementById('commentPop'); if (p) p.hidden = true; S.draft = null; }
-  async function route() {
-    const { project, path } = parseHash();
-    // Unsaved code is kept unless the owner says to leave it: going home, to another page or another project.
-    if (S.codeDirty && (project !== S.project || path !== S.path) &&
-        !(await askConfirm('Unsaved code', 'The code view has unsaved changes. Leave them?', 'Leave'))) {
-      history.replaceState(null, '', '#/p/' + encodeURIComponent(S.project) + '/' + encPath(S.path));
-      return;
-    }
+  // Is something on this page not saved? It is asked about, one after the other. False: the person stays with it.
+  async function leaveAll() {
+    if (S.editing) await commitTextEdit();   // words being typed on the page are saved as they are
+    if (!S.path) return true;
+    if (S.codeDirty && !(await askConfirm('Unsaved code', 'The code view has unsaved changes. Leave them?', 'Leave'))) return false;
+    if (!(await edLeave()) || !(await notesLeave())) return false;
     S.codeDirty = false;
+    return true;
+  }
+  let asking = false, atStep = 0;
+  const stepNow = () => window.navigation && navigation.currentEntry ? navigation.currentEntry.index : 0;
+  async function route() {
+    if (asking) return;   // a question is open. When it is answered, the address is looked at again
+    let { project, path } = parseHash();
+    if (S.path && (project !== S.project || path !== S.path)) {   // going home, to another page or another project
+      let leave = false;
+      asking = true;
+      try { leave = await leaveAll(); } finally { asking = false; }
+      if (!leave) {   // the address is this page's again: after Back as a step of its own, so that the page it went to is still one step back
+        history[stepNow() < atStep ? 'pushState' : 'replaceState'](null, '', '#/p/' + encodeURIComponent(S.project) + '/' + encPath(S.path));
+        atStep = stepNow();
+        const on = inFrame();
+        if (on ? on.project !== S.project || on.path !== S.path : isHtml(S.path)) reloadFrame();   // Back, or a link in the page, had gone ahead
+        return;
+      }
+      ({ project, path } = parseHash());
+    }
+    atStep = stepNow();
     clearCommentDraft();
     document.body.classList.toggle('home', !project);
-    $('#themeBtn').hidden = false;   // light or dark, for the home page and the editor alike (Claude Design follows one theme)
+    $('#skipLink').textContent = !project ? 'Skip to the projects' : path ? 'Skip to the page' : 'Skip to the pages';
+    $('#themeBtn').hidden = false;   // light or dark: one theme for the home page and the editor
     const a = S.pendingAsk && S.pendingAsk.project === project ? S.pendingAsk : null;
     S.pendingAsk = null;   // taken now: if the project fails to open, it is not sent some later time
     if (!project) return showHome();
-    await openProject(project);
+    try { await openProject(project); } catch (e) {   // a link to a project that is not here: the home page, and a word about it
+      S.project = null; S.path = null;
+      history.replaceState(null, '', '#/');
+      document.body.classList.add('home');
+      await showHome();
+      toast(e.status === 404 ? 'That project is not here: ' + project : 'That project could not be opened: ' + e.message, true);
+      return;
+    }
     if (path) await openFile(path); else showNoFile();
     setPhoneView(path ? 'page' : 'designs');   // on a phone: the page that opened, or the list to pick one from
     // Create on the home page with a description: the new page is open, so the description goes to Claude now
     if (a) {
-      openChat(a.text, { replace: true });
-      S.attach = a.attach || []; S.askKind = a.kind || ''; S.askSkill = a.skill || ''; renderChatContext();
-      await sendAsk();
+      S.askKind = a.kind || ''; S.askSkill = a.skill || '';
+      await sendNow(a.text, { attach: a.attach || [] });   // (what was typed in this project's chat before stays there)
     }
   }
 
   // ------------------------------------------------------------ home
-  // Laid out like Claude Design's dashboard (claude.ai/design, read 2026-12-07): "What should we create?", a composer
-  // (attach, design system, Claude, Create) with its template picker, then Projects / Design systems / Templates as a
-  // table (or grid) with search, a filter, sorting, favorites and multi-select. Dark by default, as the original.
+  // The rail at the left holds the sections (Projects, Design systems, Templates, Settings). The page beside it has a
+  // heading with search, a filter and the view, a strip to bring in a ZIP, and the list: projects as a contact sheet
+  // (or a table, with sorting, favorites and multi-select). The bar at the foot starts a page: formats to start from,
+  // a line of text, the design system, where to save, the model; its picker (formats, templates, skills) rises above it.
+  // Light by default; the theme button switches (studio.theme).
   const LS = 'studio.home.';
   const lsGet = (k, d) => { try { const v = localStorage.getItem(LS + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch (e) { /* private mode */ } };
   const HOME = {
-    tab: lsGet('tab', 'projects'), view: lsGet('view', 'list'), sort: lsGet('sort', { key: 'viewed', dir: -1 }),
-    filter: lsGet('filter', ''), ds: lsGet('ds', ''), collapsed: lsGet('collapsed', false),
+    tab: lsGet('tab', 'projects'), view: lsGet('view', 'grid'), sort: lsGet('sort', { key: 'viewed', dir: -1 }),
+    filter: lsGet('filter', ''), ds: lsGet('ds', ''), collapsed: true, intakeFolded: lsGet('intakeFolded', false),
     where: '', tile: { kind: 'blank' }, files: [], sel: new Set(), templates: null, tplDs: null, tplFor: null, allTemplates: null,
     favBusy: new Set(), listTok: 0, src: lsGet('tplsrc', 'templates'),
     skillEx: lsGet('skillex', {}),   // per skill: which of its examples a new design starts from (-1: start fresh)
     settingsSec: lsGet('settingsSec', 'engine'),   // the Settings tab's open section
   };
-  // The kinds (Claude Design's: Slides, Animation, 3D object...): the studio sends their tiles, opening words and
-  // starting files (studio_kinds.py). Choosing one types its opening words into the box, as Claude Design does.
+  // The formats (Slides, Animation, 3D object...): the studio sends their tiles, opening words and starting files
+  // (studio_kinds.py). Choosing one types its opening words into the box.
   let KINDS = [];
-  api('kinds').then(r => { KINDS = r.kinds || []; if (!$('#home').hidden) drawGrid(); }).catch(() => {});
+  api('kinds').then(r => { KINDS = r.kinds || []; if (!$('#home').hidden) { drawGrid(); renderQuick(); } }).catch(() => {});
   // Skills (studio_skills.py): skills from GitHub repositories in the studio's library, offered as templates. Choosing
   // one types "Use the <skill> skill to make " and starts the design as the skill's kind; Claude builds in its style.
   let SKILLS = [];
@@ -316,10 +461,10 @@
     const wp = HOME.where ? S.projects.find(p => p.id === HOME.where) : null;
     return (wp ? wp.designSystem : HOME.ds) === ex.system ? ex : null;
   };
-  $$('.cd-src button').forEach(b => { b.onclick = () => {
+  $$('.hm-src button').forEach(b => { b.onclick = () => {
     HOME.src = b.dataset.src; lsSet('tplsrc', HOME.src);
     if (HOME.src === 'templates' && HOME.tile.kind === 'skill') HOME.tile = { kind: 'blank' };
-    HOME.collapsed = false; lsSet('collapsed', false);
+    HOME.collapsed = false;
     renderComposer();
   }; });
   // a template's picture: the studio's own, else Claude Design's .thumbnail in its folder, else none (no request for a missing file)
@@ -332,41 +477,62 @@
   // the opening words at the start of the box: a kind's, or a skill's ("Use the roblox-ui skill to make ")
   const kindPhrase = text => (KINDS.find(k => text.startsWith(k.phrase.trim())) || {}).phrase
     || (SKILLS.map(skillPhrase).find(p => text.startsWith(p.trim())));
-  // a small drawing for each kind's tile (120 x 80; lines in the text colour, one accent)
+  // a small drawing for each kind's tile (120 x 80; lines in the text color, one accent)
   const S_ = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"';
-  const A_ = 'fill="#2f6fd6"', H_ = 'fill="#e5b368"', F_ = 'fill="currentColor" opacity=".18"';
+  const A_ = 'style="fill:var(--ui-cyan)"', H_ = 'style="fill:var(--ui-mark)"', F_ = 'fill="currentColor" opacity=".18"';   // the drawings take the theme's two accents
   const KIND_ART = {
     mobile: `<rect x="44" y="5" width="32" height="70" rx="7" ${S_}/><rect x="54" y="9" width="12" height="3" rx="1.5" fill="currentColor"/><rect x="49" y="20" width="22" height="10" rx="2" ${A_}/><rect x="49" y="34" width="22" height="4" rx="2" ${F_}/><rect x="49" y="42" width="16" height="4" rx="2" ${F_}/><rect x="49" y="60" width="22" height="6" rx="3" ${F_}/>`,
     slides: `<rect x="14" y="12" width="92" height="52" rx="3" ${S_}/><rect x="14" y="12" width="5" height="12" ${H_}/><rect x="24" y="20" width="40" height="6" rx="2" fill="currentColor" opacity=".55"/><rect x="24" y="44" width="10" height="12" ${A_}/><rect x="38" y="36" width="10" height="20" ${A_}/><rect x="52" y="30" width="10" height="26" ${A_}/><rect x="72" y="36" width="24" height="4" rx="2" ${F_}/><rect x="72" y="44" width="20" height="4" rx="2" ${F_}/>`,
     document: `<path d="M38 4h34l10 10v62H38z" ${S_}/><path d="M72 4v10h10" ${S_}/><rect x="45" y="20" width="24" height="5" rx="2" fill="currentColor" opacity=".55"/>${[32, 39, 46, 53, 60].map(y => `<rect x="45" y="${y}" width="${y === 60 ? 18 : 30}" height="3" rx="1.5" ${F_}/>`).join('')}`,
     wireframe: `<rect x="12" y="10" width="96" height="60" rx="3" ${S_} stroke-dasharray="4 3"/><rect x="20" y="18" width="38" height="26" ${S_}/><path d="M20 18l38 26M58 18L20 44" ${S_} opacity=".5"/><rect x="64" y="18" width="36" height="5" rx="2" ${F_}/><rect x="64" y="28" width="30" height="5" rx="2" ${F_}/><rect x="20" y="52" width="80" height="10" rx="2" ${F_}/>`,
     animation: `<rect x="14" y="12" width="92" height="52" rx="3" ${S_}/><path d="M54 28v20l17-10z" ${A_}/><path d="M24 54c10-14 18-14 26-6" ${S_} opacity=".45"/><circle cx="24" cy="54" r="3" ${H_}/><rect x="14" y="70" width="92" height="3" rx="1.5" ${F_}/><rect x="14" y="70" width="38" height="3" rx="1.5" ${A_}/>`,
-    ui: `<rect x="10" y="8" width="100" height="64" rx="4" ${S_}/><path d="M10 20h100" ${S_}/><circle cx="17" cy="14" r="2" fill="#ff5f57"/><circle cx="24" cy="14" r="2" fill="#febc2e"/><circle cx="31" cy="14" r="2" fill="#28c840"/><rect x="18" y="28" width="36" height="6" rx="2" fill="currentColor" opacity=".55"/><rect x="18" y="38" width="28" height="4" rx="2" ${F_}/><rect x="18" y="50" width="20" height="8" rx="3" ${A_}/><rect x="62" y="28" width="40" height="36" rx="3" ${F_}/>`,
+    ui: `<rect x="10" y="8" width="100" height="64" rx="4" ${S_}/><path d="M10 20h100" ${S_}/><circle cx="17" cy="14" r="2" fill="currentColor" opacity=".5"/><circle cx="24" cy="14" r="2" fill="currentColor" opacity=".5"/><circle cx="31" cy="14" r="2" fill="currentColor" opacity=".5"/><rect x="18" y="28" width="36" height="6" rx="2" fill="currentColor" opacity=".55"/><rect x="18" y="38" width="28" height="4" rx="2" ${F_}/><rect x="18" y="50" width="20" height="8" rx="3" ${A_}/><rect x="62" y="28" width="40" height="36" rx="3" ${F_}/>`,
     resume: `<path d="M38 4h44v72H38z" ${S_}/><circle cx="50" cy="17" r="6" ${A_}/><rect x="60" y="13" width="16" height="4" rx="2" fill="currentColor" opacity=".55"/><rect x="60" y="20" width="12" height="3" rx="1.5" ${F_}/>${[32, 38, 44, 52, 58, 64].map(y => `<rect x="45" y="${y}" width="${y % 12 ? 30 : 22}" height="3" rx="1.5" ${F_}/>`).join('')}`,
     '3d': `<path d="M60 10l28 14v30L60 70 32 54V24z" ${S_}/><path d="M32 24l28 14 28-14M60 38v32" ${S_}/><path d="M60 38l28-14v30L60 70z" ${A_} opacity=".85"/><ellipse cx="60" cy="74" rx="26" ry="3" fill="currentColor" opacity=".12"/>`,
-    research: `<path d="M30 6h40v60H30z" ${S_}/>${[16, 23, 30, 37].map(y => `<rect x="37" y="${y}" width="26" height="3" rx="1.5" ${F_}/>`).join('')}<circle cx="72" cy="50" r="12" ${S_}/><path d="M81 59l12 12" fill="none" stroke="#2f6fd6" stroke-width="5" stroke-linecap="round"/>`,
+    research: `<path d="M30 6h40v60H30z" ${S_}/>${[16, 23, 30, 37].map(y => `<rect x="37" y="${y}" width="26" height="3" rx="1.5" ${F_}/>`).join('')}<circle cx="72" cy="50" r="12" ${S_}/><path d="M81 59l12 12" fill="none" style="stroke:var(--ui-cyan)" stroke-width="5" stroke-linecap="round"/>`,
     email: `<rect x="18" y="16" width="84" height="50" rx="4" ${S_}/><path d="M18 20l42 28 42-28" ${S_}/><rect x="44" y="52" width="32" height="8" rx="3" ${A_}/>`,
     colortype: `<circle cx="30" cy="30" r="12" ${A_}/><circle cx="54" cy="30" r="12" ${H_}/><circle cx="78" cy="30" r="12" fill="currentColor" opacity=".35"/><text x="18" y="70" font-family="Georgia, serif" font-size="24" fill="currentColor">Aa</text><text x="62" y="70" font-family="Segoe UI, sans-serif" font-size="24" font-weight="600" fill="currentColor" opacity=".6">Aa</text>`,
     diagram: `<rect x="10" y="30" width="26" height="18" rx="4" ${S_}/><rect x="84" y="10" width="26" height="18" rx="4" ${A_}/><rect x="84" y="52" width="26" height="18" rx="4" ${S_}/><path d="M36 39c22 0 22-20 44-20M36 39c22 0 22 22 44 22" ${S_}/><path d="M76 15l6 4-6 4M76 57l6 4-6 4" ${S_}/>`,
     flier: `<path d="M36 4h48v72H36z" ${S_}/><rect x="36" y="4" width="48" height="26" ${A_}/><rect x="42" y="36" width="34" height="7" rx="2" fill="currentColor" opacity=".55"/><rect x="42" y="47" width="26" height="3" rx="1.5" ${F_}/>${[40, 48, 56, 64, 72].map(x => `<path d="M${x} 62v14" ${S_} stroke-dasharray="2 2" opacity=".5"/>`).join('')}`,
     website: `<rect x="10" y="8" width="100" height="64" rx="4" ${S_}/><path d="M10 18h100" ${S_}/><rect x="10" y="18" width="100" height="28" ${F_}/><rect x="18" y="26" width="40" height="6" rx="2" fill="currentColor" opacity=".55"/><rect x="18" y="36" width="18" height="6" rx="3" ${A_}/>${[18, 48, 78].map(x => `<rect x="${x}" y="52" width="24" height="14" rx="2" ${F_}/>`).join('')}`,
     social: `<rect x="14" y="10" width="54" height="60" rx="4" ${S_}/><rect x="14" y="10" width="54" height="38" rx="4" ${A_} opacity=".85"/><rect x="20" y="54" width="34" height="5" rx="2" fill="currentColor" opacity=".55"/><rect x="76" y="6" width="30" height="68" rx="6" ${S_}/><rect x="76" y="6" width="30" height="40" rx="6" ${H_}/><rect x="81" y="52" width="20" height="4" rx="2" fill="currentColor" opacity=".55"/>`,
-    watercolor: `<path d="M22 46c4-22 30-30 50-26s32 18 28 34-30 20-48 16-34-6-30-24z" fill="#2f6fd6" opacity=".22"/><path d="M40 52c2-12 16-16 26-13s16 10 13 19-17 11-26 9-15-4-13-15z" fill="#e5b368" opacity=".55"/><path d="M30 40c10-8 22-6 30 0" ${S_} opacity=".55"/><circle cx="88" cy="28" r="1.6" fill="currentColor" opacity=".5"/><circle cx="94" cy="34" r="1" fill="currentColor" opacity=".5"/><rect x="40" y="70" width="40" height="2" rx="1" ${F_}/>`,
-    dataviz: `<path d="M16 8v58h90" ${S_}/>${[[24, 40], [38, 28], [52, 34], [66, 18], [80, 24], [94, 12]].map(([x, y]) => `<rect x="${x}" y="${y}" width="9" height="${66 - y}" ${A_}/>`).join('')}<path d="M24 34l14-12 14 6 14-16 14 6 14-12" fill="none" stroke="#e5b368" stroke-width="2.5"/>`,
+    watercolor: `<path d="M22 46c4-22 30-30 50-26s32 18 28 34-30 20-48 16-34-6-30-24z" style="fill:var(--ui-cyan)" opacity=".22"/><path d="M40 52c2-12 16-16 26-13s16 10 13 19-17 11-26 9-15-4-13-15z" style="fill:var(--ui-mark)" opacity=".55"/><path d="M30 40c10-8 22-6 30 0" ${S_} opacity=".55"/><circle cx="88" cy="28" r="1.6" fill="currentColor" opacity=".5"/><circle cx="94" cy="34" r="1" fill="currentColor" opacity=".5"/><rect x="40" y="70" width="40" height="2" rx="1" ${F_}/>`,
+    dataviz: `<path d="M16 8v58h90" ${S_}/>${[[24, 40], [38, 28], [52, 34], [66, 18], [80, 24], [94, 12]].map(([x, y]) => `<rect x="${x}" y="${y}" width="9" height="${66 - y}" ${A_}/>`).join('')}<path d="M24 34l14-12 14 6 14-16 14 6 14-12" fill="none" style="stroke:var(--ui-mark)" stroke-width="2.5"/>`,
   };
-  const PROMPTS = ['A 4×6 card for the Sunday brunch', 'A Letter flyer for the spring craft show', 'Turn my notes into a one-page front desk guide',
-    'A pool hours sign for the indoor pool', 'Slides for the monthly sales meeting', 'An HTML email for our rewards members'];
+  // what the box says while it is empty: one of these, changing now and then
+  const PROMPTS = ['A flyer for the spring craft fair', 'A one-page menu for the harvest supper', 'Slides for the monthly team meeting',
+    'A poster for the open day', 'An email about the new opening hours', 'A one-page guide from my notes'];
 
+  // Light unless the theme button was pressed to dark. The page's own parts (the outline round a selected element, the
+  // comment pins) are drawn inside the page's frame, so they are given the theme's colors too (themeCss).
   function applyTheme() {
-    const dark = (localStorage.getItem('studio.theme') || 'dark') === 'dark';
+    const dark = localStorage.getItem('studio.theme') === 'dark';
     document.body.classList.toggle('dark', dark);
     $('#themeBtn').replaceChildren(ico(dark ? 'sun' : 'moon', 15));
     $('#themeBtn').title = dark ? 'Light theme' : 'Dark theme';
+    refreshLayerTheme();
   }
   $('#themeBtn').onclick = () => { localStorage.setItem('studio.theme', document.body.classList.contains('dark') ? 'light' : 'dark'); applyTheme(); };
+  // a color of the theme (a name in studio.css), as the browser works it out now
+  const themeColor = name => getComputedStyle(document.body).getPropertyValue(name).trim();
+  // The colors of the studio's own marks drawn over a page (the outline round the selected element, the comment pins), as
+  // values written into the rules. They are not custom properties on the page's root: the Edit tab lists the page's own
+  // tokens, and a name that exists only while the page is open in the studio must never be offered there or written into it.
+  function themeCss() {
+    const sel = themeColor('--ui-cyan'), selOn = themeColor('--ui-on-cyan'), pin = themeColor('--ui-mark'), pinOn = themeColor('--ui-on-mark'), done = themeColor('--ui-ink-3');
+    return '#__studio_layer .hov{outline:1.5px solid ' + sel + ';background:color-mix(in srgb,' + sel + ' 9%,transparent)}'
+      + '#__studio_layer .sel{outline:2px solid ' + sel + '}'
+      + '#__studio_layer .lbl{background:' + sel + ';color:' + selOn + '}'
+      + '#__studio_layer .pin{background:' + pin + ';color:' + pinOn + ';box-shadow:2px 2px 0 ' + pinOn + '}'
+      + '#__studio_layer .pin.res{background:' + done + '}'
+      + '[contenteditable]{outline:2px dashed ' + pin + '!important;outline-offset:2px}';
+  }
+  function refreshLayerTheme() {
+    try { const st = frame.contentDocument.querySelector('style[data-studio-theme]'); if (st) st.textContent = themeCss(); } catch (e) { /* no page open */ }
+  }
   applyTheme();
 
-  // "Sep 5", "11 hours ago", as Claude Design's Last viewed column
+  // "Dec 5", "11 hours ago": when a project was last opened
   function when(t) {
     if (!t) return '—';
     const s = Date.now() / 1000 - t;
@@ -379,8 +545,40 @@
     return d.toLocaleDateString(undefined, d.getFullYear() === new Date().getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
   }
   const viewedOf = p => p.viewed || p.modified / 1e9;
+  // the heading and the line under it, for each section of the home page
+  const HOME_HEADS = {
+    projects: ['Your projects', 'Open one, bring in a ZIP, or describe a new page.'],
+    systems: ['Design systems', 'The type, colors and rules your pages follow.'],
+    templates: ['Templates', 'Pages a design system offers to start from.'],
+    settings: ['Settings', 'Which AI answers, and how it checks its work.'],
+  };
+  // How many the Templates page lists: those of the chosen design system, or of the first one
+  function templatesShown() {
+    const ds = HOME.ds || (systemsList()[0] || {}).id, all = HOME.allTemplates || {};
+    if (!ds) return '';
+    if (all[ds] == null && HOME.countFor !== ds) {
+      HOME.countFor = ds;
+      api('templates?' + qs({ project: ds })).then(r => { (HOME.allTemplates = HOME.allTemplates || {})[ds] = r.templates.length; HOME.countFor = null; homeCounts(); }).catch(() => { HOME.countFor = null; });
+    }
+    const was = (HOME.oldTemplates || {})[ds];   // (until the new number is there)
+    return all[ds] != null ? all[ds] : was != null ? was : '';
+  }
+  function homeCounts() {
+    const counts = {
+      projects: S.projects.filter(p => !p.archived && !p.isDesignSystem).length,
+      systems: S.projects.filter(p => p.isDesignSystem && !p.archived).length,
+      templates: templatesShown(),
+    };
+    $$('[data-count]').forEach(b => { b.textContent = String(counts[b.dataset.count] == null ? '' : counts[b.dataset.count]); });
+  }
 
+  const DRAFTS = {};   // by project: what is typed in its chat and not sent, and the files added to it
+  function keepDraft() {
+    const ta = $('#askText');
+    if (S.project && ta && $('#pane-ask').dataset.project === S.project) DRAFTS[S.project] = { text: ta.value, files: S.attach };
+  }
   async function showHome() {
+    keepDraft();
     S.project = null; S.path = null;
     $('#home').hidden = false; $('#workspace').hidden = true; $('#fileActions').hidden = true;
     $('#crumbs').innerHTML = '';
@@ -388,9 +586,11 @@
     try {
       const r = await api('projects');
       S.projects = r.projects;
-      $('#projectsDir').textContent = 'Projects folder: ' + r.projectsDir;
+      $('#projectsDir').textContent = r.projectsDir;
+      $('#projectsDir').title = r.projectsDir;
     } catch (e) { toast(e.message, true); }
     HOME.sel = new Set([...HOME.sel].filter(id => S.projects.some(p => p.id === id && !p.isDesignSystem)));
+    HOME.oldTemplates = HOME.allTemplates || HOME.oldTemplates;
     HOME.tplFor = null; HOME.allTemplates = null;   // templates may have changed while a project was open
     renderComposer();
     renderHomeList();
@@ -407,15 +607,16 @@
     if (!systems.some(p => p.id === HOME.ds)) HOME.ds = systems.length === 1 ? systems[0].id : '';
     const wp = HOME.where ? S.projects.find(p => p.id === HOME.where) : null;
     if (HOME.where && !wp) HOME.where = '';
-    $('#cdWhereName').textContent = wp ? wp.title : 'New project';
-    $('#cdDs').disabled = !!wp;   // a page in a project you have uses that project's design system
-    $('#cdDsName').textContent = wp ? (titleOf(HOME.tplDs) || '…') : (titleOf(HOME.ds) || (systems.length ? 'Choose one' : 'None'));
-    $('#cdDs').classList.toggle('cd-need', !wp && !HOME.ds && systems.length > 0);
-    if (S.engine) $('#cdEngineName').textContent = ENGINE_NAMES[S.engine.chosen];
+    $('#homeWhereName').textContent = wp ? wp.title : 'New project';
+    $('#homeDs').disabled = !!wp;   // a page in a project you have uses that project's design system
+    $('#homeDsName').textContent = wp ? (titleOf(HOME.tplDs) || '…') : (titleOf(HOME.ds) || (systems.length ? 'Choose one' : 'None'));
+    $('#homeDs').classList.toggle('hm-need', !wp && !HOME.ds && systems.length > 0);
+    if (S.engine) $('#homeEngineName').textContent = ENGINE_NAMES[S.engine.chosen];
     if (S.settings) showModel(S.settings.model);
-    $('#cdTpl').classList.toggle('collapsed', !!HOME.collapsed);
-    $('#cdCollapse').textContent = HOME.collapsed ? '⌄' : '⌃';
-    $('#cdCollapse').title = HOME.collapsed ? 'Show templates' : 'Collapse templates';
+    $('#homeTpl').hidden = !!HOME.collapsed;   // the picker rises above the bar only while it is wanted
+    $('#homeAll').setAttribute('aria-expanded', HOME.collapsed ? 'false' : 'true');
+    $('#homeAll').classList.toggle('on', !HOME.collapsed);
+    renderQuick(); homeCounts();
     renderFilesList(); updateChosen();
     const want = wp ? wp.id : HOME.ds;
     if (want && HOME.tplFor !== want) {
@@ -423,34 +624,55 @@
       let r = { templates: [], designSystem: null };
       try { r = await api('templates?' + qs({ project: want })); } catch (e) { /* only Blank and the kinds */ }
       if (HOME.tplFor !== want) return;
-      HOME.templates = r.templates; HOME.tplDs = r.designSystem;
+      HOME.templates = r.templates; HOME.tplDs = r.designSystem; homeCounts();
       if (HOME.tile.kind === 'template' && (HOME.tile.ds !== r.designSystem || !r.templates.some(t => t.path === HOME.tile.t.path))) HOME.tile = { kind: 'blank' };
       updateChosen();
-      if (wp) $('#cdDsName').textContent = titleOf(r.designSystem) || 'None';
+      if (wp) $('#homeDsName').textContent = titleOf(r.designSystem) || 'None';
     }
     if (!want) { HOME.templates = []; HOME.tplFor = null; }
     drawGrid();
   }
+  // choosing a format, a template or a skill: its opening words go into the box
+  function pickTile(t) {
+    const g = $('#homeGrid'), ta = $('#homePrompt'), was = kindPhrase(ta.value);
+    if (t.kind === 'type' || t.kind === 'skill') {   // the opening words replace another's and keep what was written after them
+      const rest = was ? ta.value.slice(was.trim().length).replace(/^\s+/, '') : ta.value.trim();
+      ta.value = t.phrase + rest;
+    } else if (was && ta.value.trim() === was.trim()) ta.value = '';   // leaving a kind with nothing added
+    HOME.tile = t; const kept = g.scrollTop; drawGrid(); g.scrollTop = kept; updateChosen(); renderQuick();   // the picker stays where it was: the chosen tile stays in view
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); ta.dispatchEvent(new Event('input'));
+  }
+  // the formats asked for most, one press each in the bar; the others are in the picker ("All 17 formats")
+  const QUICK_KINDS = ['slides', 'document', 'flier', 'ui', 'website', 'social'];
+  function renderQuick() {
+    const box = $('#homeQuick'); if (!box) return;
+    box.innerHTML = '';
+    const chip = (label, on, t, tip) => el('button', { class: 'hm-quickchip' + (on ? ' on' : ''), text: label, 'aria-pressed': on ? 'true' : 'false', title: tip, onclick: () => pickTile(t) });
+    box.append(chip('Blank', HOME.tile.kind === 'blank', { kind: 'blank' }, 'A blank Letter page'));
+    for (const key of QUICK_KINDS) {
+      const k = KINDS.find(x => x.key === key);
+      if (k) box.append(chip(k.label, HOME.tile.kind === 'type' && HOME.tile.key === k.key, { kind: 'type', key: k.key, name: k.label, phrase: k.phrase }, k.phrase.trim() + '…'));
+    }
+    // the button of the picker has the name of what was chosen there, when none of the chips beside it has
+    const t = HOME.tile, seen = NARROW_BAR.matches ? QUICK_KINDS.slice(0, 4) : QUICK_KINDS;   // (studio.css shows fewer of them there)
+    const other = t.kind === 'template' ? t.t.name : t.kind === 'skill' || (t.kind === 'type' && !seen.includes(t.key)) ? t.name : '';
+    $('#homeAll').classList.toggle('picked', !!other);
+    $('#homeAll').replaceChildren(el('span', { text: other || 'All ' + (KINDS.length || '') + (KINDS.length ? ' ' : '') + 'formats' }), ico('down', 12));
+  }
+  const NARROW_BAR = matchMedia('(max-width: 1180px)');
+  NARROW_BAR.addEventListener('change', renderQuick);
   function drawGrid() {
-    const g = $('#cdGrid'); g.innerHTML = '';
-    const pick = t => {
-      const ta = $('#cdPrompt'), was = kindPhrase(ta.value);
-      if (t.kind === 'type' || t.kind === 'skill') {   // the opening words replace another's and keep what was written after them
-        const rest = was ? ta.value.slice(was.trim().length).replace(/^\s+/, '') : ta.value.trim();
-        ta.value = t.phrase + rest;
-      } else if (was && ta.value.trim() === was.trim()) ta.value = '';   // leaving a kind with nothing added
-      HOME.tile = t; drawGrid(); updateChosen();
-      ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); ta.dispatchEvent(new Event('input'));
-    };
-    const tile = (on, thumb, name, sub, t, tip) => el('button', { class: 'cd-tile' + (on ? ' on' : ''), title: tip || (name + (sub ? ' · ' + sub : '')), 'aria-pressed': on ? 'true' : 'false', onclick: () => pick(t) },
-      thumb, el('span', { class: 'cd-tile-name', text: name }), sub ? el('span', { class: 'cd-tile-sub', text: sub }) : null);
+    const g = $('#homeGrid'); g.innerHTML = '';
+    const pick = pickTile;
+    const tile = (on, thumb, name, sub, t, tip) => el('button', { class: 'hm-tile' + (on ? ' on' : ''), title: tip || (name + (sub ? ' · ' + sub : '')), 'aria-pressed': on ? 'true' : 'false', onclick: () => pick(t) },
+      thumb, el('span', { class: 'hm-tile-name', text: name }), sub ? el('span', { class: 'hm-tile-sub', text: sub }) : null);
     const kindArt = key => {
-      const art = el('span', { class: 'cd-thumb cd-type' + (KIND_ART[key] ? ' art' : ''), text: KIND_ART[key] ? '' : ((KINDS.find(k => k.key === key) || {}).glyph || '✦') });
+      const art = el('span', { class: 'hm-thumb hm-type' + (KIND_ART[key] ? ' art' : ''), text: KIND_ART[key] ? '' : ((KINDS.find(k => k.key === key) || {}).glyph || '✦') });
       if (KIND_ART[key]) art.innerHTML = '<svg viewBox="0 0 120 80" aria-hidden="true">' + KIND_ART[key] + '</svg>';
       return art;
     };
-    $$('.cd-src button').forEach(b => { b.classList.toggle('on', b.dataset.src === HOME.src); b.setAttribute('aria-selected', b.dataset.src === HOME.src ? 'true' : 'false'); });
-    $('#cdTplLabel').textContent = HOME.src === 'skills' ? 'Choose a skill' : 'Choose a template';
+    $$('.hm-src button').forEach(b => { b.classList.toggle('on', b.dataset.src === HOME.src); b.setAttribute('aria-selected', b.dataset.src === HOME.src ? 'true' : 'false'); });
+    $('#homeTplLabel').textContent = HOME.src === 'skills' ? 'Skills from GitHub' : 'Formats and templates';
     if (HOME.src === 'skills') {   // skills from GitHub: each a tile, its picture its kind's, and a tile to add more
       // grouped by what each is for (Roblox 3D and motion, UI and web design...), a heading over each group
       const order = c => { const i = SKILL_GROUPS.indexOf(c); return i < 0 ? SKILL_GROUPS.length : i; };
@@ -459,43 +681,74 @@
       for (const s of sorted) {
         if ((s.category || 'Other') !== group) {
           group = s.category || 'Other';
-          g.append(el('div', { class: 'cd-group', role: 'heading', 'aria-level': '3', text: group + ' · ' + sorted.filter(x => (x.category || 'Other') === group).length }));
+          g.append(el('div', { class: 'hm-group', role: 'heading', 'aria-level': '3', text: group + ' · ' + sorted.filter(x => (x.category || 'Other') === group).length }));
         }
         const kind = KINDS.find(k => k.key === s.kind);
         // its example's picture when it has one (a template the skill made, in a design system), else its kind's drawing
         const shown = pickedExample(s) || s.example, many = skillExamples(s).length;
-        const art = shown ? el('span', { class: 'cd-thumb', style: { backgroundImage: tplThumb(shown.system, { path: shown.path }) } }) : kindArt(s.kind);
-        if (many > 1) art.append(el('span', { class: 'cd-excount', text: many + ' examples', title: many + ' examples: choose one under the picker' }));
-        art.classList.add('cd-skill-art');
+        const art = shown ? el('span', { class: 'hm-thumb', style: { backgroundImage: tplThumb(shown.system, { path: shown.path }) } }) : kindArt(s.kind);
+        if (many > 1) art.append(el('span', { class: 'hm-excount', text: many + ' examples', title: many + ' examples: choose one under the picker' }));
+        art.classList.add('hm-skill-art');
         g.append(tile(HOME.tile.kind === 'skill' && HOME.tile.skill.id === s.id, art, s.name, (kind ? kind.label + ' · ' : s.label ? s.label + ' · ' : '') + s.repo.split('/')[0],
           { kind: 'skill', skill: s, name: s.name, phrase: skillPhrase(s) }, s.name + ' (github.com/' + s.repo + ')\n' + (s.description || '').slice(0, 300)));
       }
-      g.append(el('div', { class: 'cd-group', role: 'heading', 'aria-level': '3', text: 'Add more skills' }));
-      g.append(el('button', { class: 'cd-tile cd-addskill', title: 'Add skills from a public GitHub repository', onclick: openSkillImport },
-        el('span', { class: 'cd-thumb cd-type', text: '＋' }), el('span', { class: 'cd-tile-name', text: 'Add from GitHub' }), el('span', { class: 'cd-tile-sub', text: 'owner/repo' })));
-      if (!SKILLS.length) g.append(el('span', { class: 'cd-loading', text: 'No skills yet: add a repository of Claude skills from GitHub.' }));
+      g.append(el('div', { class: 'hm-group', role: 'heading', 'aria-level': '3', text: 'Add more skills' }));
+      g.append(el('button', { class: 'hm-tile hm-addskill', title: 'Add skills from a public GitHub repository', onclick: openSkillImport },
+        el('span', { class: 'hm-thumb hm-type' }, ico('plus', 26, { sw: 1.4 })), el('span', { class: 'hm-tile-name', text: 'Add from GitHub' }), el('span', { class: 'hm-tile-sub', text: 'owner/repo' })));
+      if (!SKILLS.length) g.append(el('span', { class: 'hm-loading', text: 'No skills yet: add a repository of Claude skills from GitHub.' }));
+      rovingTiles(g);
       return;
     }
-    g.append(tile(HOME.tile.kind === 'blank', el('span', { class: 'cd-thumb cd-blank' }), 'Blank', '', { kind: 'blank' }));
-    if (HOME.templates === null) g.append(el('span', { class: 'cd-loading', text: 'Loading templates…' }));
-    else if (!HOME.where && !HOME.ds && systemsList().length) g.append(el('span', { class: 'cd-loading', text: 'Choose a design system above to see its templates.' }));
+    g.append(tile(HOME.tile.kind === 'blank', el('span', { class: 'hm-thumb hm-blank' }), 'Blank', '', { kind: 'blank' }));
+    if (HOME.templates === null) g.append(el('span', { class: 'hm-loading', text: 'Loading templates…' }));
+    else if (!HOME.where && !HOME.ds && systemsList().length) g.append(el('span', { class: 'hm-loading', text: 'Choose a design system to see its templates.' }));
     const ds = HOME.tplDs;
     for (const t of [...(HOME.templates || [])].sort((a, b) => a.name.localeCompare(b.name))) {
       const dir = t.path.slice(0, t.path.lastIndexOf('/') + 1);
-      const img = el('span', { class: 'cd-thumb', style: { backgroundImage: tplThumb(ds, t) } });
+      const img = el('span', { class: 'hm-thumb', style: { backgroundImage: tplThumb(ds, t) } });
       g.append(tile(HOME.tile.kind === 'template' && HOME.tile.t.path === t.path, img, t.name, t.section || titleOf(ds), { kind: 'template', t, ds }));
     }
+    let formatGroup = null;   // the formats come in groups (studio_kinds.py), a heading over each
     for (const k of KINDS) {
-      const art = el('span', { class: 'cd-thumb cd-type' + (KIND_ART[k.key] ? ' art' : ''), text: KIND_ART[k.key] ? '' : k.glyph });
+      if (k.group && k.group !== formatGroup) { formatGroup = k.group; g.append(el('div', { class: 'hm-group', role: 'heading', 'aria-level': '3', text: formatGroup })); }
+      const art = el('span', { class: 'hm-thumb hm-type' + (KIND_ART[k.key] ? ' art' : ''), text: KIND_ART[k.key] ? '' : k.glyph });
       if (KIND_ART[k.key]) art.innerHTML = '<svg viewBox="0 0 120 80" aria-hidden="true">' + KIND_ART[k.key] + '</svg>';
       g.append(tile(HOME.tile.kind === 'type' && HOME.tile.key === k.key, art, k.label, '', { kind: 'type', key: k.key, name: k.label, phrase: k.phrase }));
     }
+    rovingTiles(g);
   }
+  // The picker is one stop for Tab (the chosen tile, or the first); the arrow keys move between the tiles, Home and End go to the ends.
+  function rovingTiles(grid) {
+    const tiles = [...grid.querySelectorAll('.hm-tile')];
+    const cur = tiles.find(x => x.classList.contains('on')) || tiles[0];
+    tiles.forEach(x => { x.tabIndex = x === cur ? 0 : -1; });
+  }
+  $('#homeGrid').addEventListener('keydown', e => {
+    const tile = e.target.closest && e.target.closest('.hm-tile');
+    if (!tile || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    const tiles = [...e.currentTarget.querySelectorAll('.hm-tile')], i = tiles.indexOf(tile), r = tile.getBoundingClientRect();
+    let to = null;
+    if (e.key === 'ArrowLeft') to = tiles[i - 1]; else if (e.key === 'ArrowRight') to = tiles[i + 1];
+    else if (e.key === 'Home') to = tiles[0]; else if (e.key === 'End') to = tiles[tiles.length - 1];
+    else {   // up and down: the tile in the next row that stands nearest to this one's left edge
+      const down = e.key === 'ArrowDown', top = x => x.getBoundingClientRect().top;
+      const rows = tiles.filter(x => down ? top(x) > r.bottom - 2 : x.getBoundingClientRect().bottom < r.top + 2);
+      if (rows.length) {
+        const row = down ? Math.min(...rows.map(top)) : Math.max(...rows.map(top));
+        to = rows.filter(x => Math.abs(top(x) - row) < 4).reduce((a, b) => (Math.abs(b.getBoundingClientRect().left - r.left) < Math.abs(a.getBoundingClientRect().left - r.left) ? b : a));
+      }
+    }
+    if (!to) return;
+    e.preventDefault();
+    tiles.forEach(x => { x.tabIndex = x === to ? 0 : -1; });
+    to.focus(); to.scrollIntoView({ block: 'nearest' });
+  });
   function updateChosen() {
     const t = HOME.tile;
     drawSkillExamples();
-    $('#cdChosen').textContent = t.kind === 'template' ? 'From the template “' + t.t.name + '”' : t.kind === 'type' ? t.name + ': finish the sentence above, then Create'
-      : t.kind === 'skill' ? 'The skill “' + t.name + '” (' + t.skill.repo + ')' + skillStartNote(t.skill) + ': finish the sentence above, then Create' : 'A blank Letter page';
+    $('#homeChosen').textContent = t.kind === 'template' ? 'From the template “' + t.t.name + '”' : t.kind === 'type' ? 'Finish the sentence, then press Create'
+      : t.kind === 'skill' ? 'The skill “' + t.name + '” (' + t.skill.repo + ')' + skillStartNote(t.skill) + ': finish the sentence, then press Create' : 'A blank Letter page';
+    $('#homeChosen').title = $('#homeChosen').textContent;
   }
   function skillStartNote(s) {
     const ex = pickedExample(s), short = n => String(n || '').replace(/\s*\([^)]*\)\s*$/, '');
@@ -505,7 +758,7 @@
   }
   // the strip under the picker: a chosen skill's examples, to choose the one Create starts from, and Start fresh
   function drawSkillExamples() {
-    const box = $('#cdSkillEx');
+    const box = $('#homeSkillEx');
     if (!box) return;
     box.innerHTML = '';
     const t = HOME.tile, exs = HOME.src === 'skills' && t.kind === 'skill' ? skillExamples(t.skill) : [];
@@ -513,47 +766,84 @@
     if (!exs.length) return;
     const id = t.skill.id, cur = HOME.skillEx[id] === -1 ? -1 : (HOME.skillEx[id] >= 0 && HOME.skillEx[id] < exs.length ? HOME.skillEx[id] : 0);
     const choose = i => { HOME.skillEx[id] = i; lsSet('skillex', HOME.skillEx); drawGrid(); updateChosen(); };
-    box.append(el('span', { class: 'cd-skillex-label', text: exs.length > 1 ? exs.length + ' examples of ' + t.name + ': start from' : 'Start from' }));
-    exs.forEach((ex, i) => box.append(el('button', { class: 'cd-skillex-item' + (cur === i ? ' on' : ''), 'aria-pressed': cur === i ? 'true' : 'false',
+    box.append(el('span', { class: 'hm-skillex-label', text: exs.length > 1 ? exs.length + ' examples of ' + t.name + ': start from' : 'Start from' }));
+    exs.forEach((ex, i) => box.append(el('button', { class: 'hm-skillex-item' + (cur === i ? ' on' : ''), 'aria-pressed': cur === i ? 'true' : 'false',
       title: ex.name + ' (in ' + titleOf(ex.system) + ')', onclick: () => choose(i) },
-      el('span', { class: 'cd-skillex-thumb', style: { backgroundImage: tplThumb(ex.system, { path: ex.path }) } }),
-      el('span', { class: 'cd-skillex-name', text: String(ex.name || '').replace(/\s*\([^)]*\)\s*$/, '') }))));
-    box.append(el('button', { class: 'cd-skillex-item fresh' + (cur === -1 ? ' on' : ''), 'aria-pressed': cur === -1 ? 'true' : 'false',
+      el('span', { class: 'hm-skillex-thumb', style: { backgroundImage: tplThumb(ex.system, { path: ex.path }) } }),
+      el('span', { class: 'hm-skillex-name', text: String(ex.name || '').replace(/\s*\([^)]*\)\s*$/, '') }))));
+    box.append(el('button', { class: 'hm-skillex-item fresh' + (cur === -1 ? ' on' : ''), 'aria-pressed': cur === -1 ? 'true' : 'false',
       title: 'Start from the skill’s kind of page, not from an example', onclick: () => choose(-1) },
-      el('span', { class: 'cd-skillex-thumb fresh', text: '＋' }), el('span', { class: 'cd-skillex-name', text: 'Start fresh' })));
+      el('span', { class: 'hm-skillex-thumb fresh' }, ico('plus', 20, { sw: 1.4 })), el('span', { class: 'hm-skillex-name', text: 'Start fresh' })));
   }
   function renderFilesList() {
-    const box = $('#cdFilesList'); box.innerHTML = '';
-    HOME.files.forEach((f, i) => box.append(el('span', { class: 'cd-file', title: f.name }, '📎 ' + short(f.name, 32),
+    const box = $('#homeFilesList'); box.innerHTML = '';
+    HOME.files.forEach((f, i) => box.append(el('span', { class: 'hm-file', title: f.name }, ico('clip', 12), short(f.name, 32),
       el('button', { class: 'x', text: '×', title: 'Remove', 'aria-label': 'Remove ' + f.name, onclick: () => { HOME.files.splice(i, 1); renderFilesList(); } }))));
   }
-  function cdMenu(anchor, items) {
+  // Puts a floating menu (already in the page, so its size is known) next to the part that opened it: under it, or above it
+  // when there is more room there, and never past an edge of the window (a menu that is still too long scrolls).
+  // anchor: the part (or a point { x, y }); opts.up: above it, whatever the room; opts.gap: the space between.
+  function placeMenu(m, anchor, opts) {
+    opts = opts || {};
+    menuAnchor = anchor.focus ? anchor : null; menuAnchorAt = Date.now();
+    const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+    const W = window.innerWidth, H = window.innerHeight, pad = 8, gap = opts.gap == null ? 2 : opts.gap;
+    m.style.maxHeight = ''; m.style.top = 'auto'; m.style.bottom = 'auto';
+    const width = m.offsetWidth, height = m.offsetHeight;
+    const room = { below: H - r.bottom - gap - pad, above: r.top - gap - pad };
+    const up = opts.up != null ? opts.up : height > room.below && room.above > room.below;
+    const space = Math.max(120, up ? room.above : room.below);
+    m.style.left = Math.max(pad, Math.min(W - width - pad, r.left)) + 'px';
+    m.style.maxHeight = space + 'px';
+    if (up) m.style.bottom = Math.max(pad, H - r.top + gap) + 'px'; else m.style.top = Math.max(pad, r.bottom + gap) + 'px';
+    if (anchor.matches && anchor.matches(':focus-visible')) menuKeys(m, anchor, () => m.remove());
+  }
+  // A menu opened from the keyboard takes it: arrows move, Enter presses, Esc or Tab closes it and gives the keyboard back
+  function menuKeys(m, anchor, close) {
+    const items = () => [...m.querySelectorAll('button:not(:disabled)')].filter(b => b.offsetWidth);
+    if (items()[0]) items()[0].focus();
+    m.onkeydown = e => {
+      const list = items(), i = list.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length].focus(); }
+      else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); anchor.focus(); }
+    };
+  }
+  // The Export and the More menu are always in the page, and only shown and hidden
+  function shownMenu(btn, m) {
+    const close = () => { m.hidden = true; };
+    btn.onclick = e => { e.stopPropagation(); m.hidden = !m.hidden; if (!m.hidden && btn.matches(':focus-visible')) menuKeys(m, btn, close); };
+    m.addEventListener('click', () => { menuAnchor = btn; menuAnchorAt = Date.now(); }, true);   // a dialog that an entry opens gives the keyboard back to the button
+    document.addEventListener('click', close);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !m.hidden) { e.preventDefault(); e.stopPropagation(); close(); btn.focus(); } }, true);
+  }
+  // a menu under (or, for the bar at the foot, above) the button that opened it; the chosen entry has a tick
+  function homeMenu(anchor, items) {
     $$('.menu.floating').forEach(m => m.remove());
-    const r = anchor.getBoundingClientRect();
-    const m = el('div', { class: 'menu floating cd-menu', style: { position: 'fixed', left: Math.min(window.innerWidth - 300, r.left) + 'px', top: (r.bottom + 4) + 'px' } },
-      items.map(it => it.head ? el('div', { class: 'cd-menu-head', text: it.head })
-        : el('button', { class: it.on ? 'on' : '', text: (it.on ? '✓ ' : '') + it.label, title: it.title || '', onclick: () => { m.remove(); it.run(); } })));
+    const m = el('div', { class: 'menu floating hm-menu', style: { position: 'fixed' } },
+      items.map(it => it.head ? el('div', { class: 'hm-menu-head', text: it.head })
+        : el('button', { class: it.on ? 'on' : '', title: it.title || '', onclick: () => { m.remove(); it.run(); } }, el('span', { class: 'tick' }, it.on ? ico('check', 13) : null), it.label)));
     document.body.append(m);
+    placeMenu(m, anchor, { up: anchor.getBoundingClientRect().top > window.innerHeight / 2, gap: 5 });
     setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
   }
-  $('#cdDs').onclick = e => {
+  $('#homeDs').onclick = e => {
     e.stopPropagation();
     const systems = systemsList();
     if (!systems.length) { toast('Import a design system first.', true); return; }
-    cdMenu($('#cdDs'), systems.map(p => ({ label: p.title, on: p.id === HOME.ds, run: () => { HOME.ds = p.id; lsSet('ds', p.id); renderComposer(); } })));
+    homeMenu($('#homeDs'), systems.map(p => ({ label: p.title, on: p.id === HOME.ds, run: () => { HOME.ds = p.id; lsSet('ds', p.id); renderComposer(); if (HOME.tab === 'templates') renderHomeList(); } })));
   };
-  $('#cdWhere').onclick = e => {
+  $('#homeWhere').onclick = e => {
     e.stopPropagation();
     // projects that can take a new page: linked to a system and holding a copy of it (the organized library is
     // linked but keeps each design's own files, so it takes none)
     const mine = S.projects.filter(p => !p.archived && !p.isDesignSystem && p.designSystem && p.dsCopy !== false).sort((a, b) => viewedOf(b) - viewedOf(a));
-    const items = [{ label: 'New project', title: 'Each design gets its own project, as in Claude Design', on: !HOME.where, run: () => { HOME.where = ''; renderComposer(); } }, { head: 'A page in a project you have' }];
+    const items = [{ label: 'New project', title: 'A new project holds this page and its own copy of the design system', on: !HOME.where, run: () => { HOME.where = ''; renderComposer(); } }, { head: 'A page in a project you have' }];
     for (const p of mine) items.push({ label: p.title + (p.group ? ' · ' + p.group : ''), on: HOME.where === p.id, run: () => { HOME.where = p.id; renderComposer(); } });
     for (const p of systemsList()) items.push({ label: p.title + ' (a new template)', on: HOME.where === p.id, run: () => { HOME.where = p.id; renderComposer(); } });
-    cdMenu($('#cdWhere'), items);
+    homeMenu($('#homeWhere'), items);
   };
   // the model menu, as other dashboards have one: the same setting as the chat's menu (studio-settings.json "model")
-  $('#cdModel').onclick = e => {
+  $('#homeModel').onclick = e => {
     e.stopPropagation();
     const cur = (S.settings && S.settings.model) || MODELS[0][0];
     const queue = S.engine && S.engine.chosen === 'queue';
@@ -567,21 +857,31 @@
     }
     items.push({ head: 'Reached through ' + (S.engine ? ENGINE_NAMES[S.engine.chosen] : 'Claude') });
     items.push({ label: 'AI engine settings…', run: () => openSettings('engine') });
-    cdMenu($('#cdModel'), items);
+    homeMenu($('#homeModel'), items);
   };
-  $('#cdCollapse').onclick = () => { HOME.collapsed = !HOME.collapsed; lsSet('collapsed', HOME.collapsed); renderComposer(); };
-  $('#cdAttach').onclick = () => $('#cdFiles').click();
-  // Start with a sketch: the drawing goes with the new project's message, as Claude Design's composer offers
-  $('#cdSketch').onclick = () => openSketch(file => { HOME.files.push(file); renderFilesList(); const t = $('#cdPrompt'); if (!t.value.trim()) t.value = 'Build this from my sketch: '; t.focus(); });
-  $('#cdFiles').onchange = e => { HOME.files.push(...e.target.files); e.target.value = ''; renderFilesList(); };
-  $('#cdComposer').addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); $('#cdComposer').classList.add('drop'); } });
-  $('#cdComposer').addEventListener('dragleave', () => $('#cdComposer').classList.remove('drop'));
-  $('#cdComposer').addEventListener('drop', e => { $('#cdComposer').classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); HOME.files.push(...e.dataTransfer.files); renderFilesList(); } });
-  $('#cdPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); cdCreate(); } });
-  $('#cdPrompt').addEventListener('input', () => { const t = $('#cdPrompt'); t.style.height = 'auto'; t.style.height = Math.min(220, Math.max(48, t.scrollHeight)) + 'px'; });
-  let phIdx = 0;   // the example in the empty box changes now and then, as in Claude Design
-  setInterval(() => { const t = $('#cdPrompt'); if (!$('#home').hidden && !t.value && document.activeElement !== t) t.placeholder = PROMPTS[phIdx = (phIdx + 1) % PROMPTS.length]; }, 4500);   // Claude Design's pace
-  $('#cdCreate').onclick = () => cdCreate();
+  // the picker: opened by "All formats", closed by its Close button, Esc, a press anywhere outside the bar, or Create
+  function setPicker(open) { HOME.collapsed = !open; renderComposer(); }
+  $('#homeCollapse').onclick = () => setPicker(false);
+  $('#homeAll').onclick = () => {
+    const keys = $('#homeAll').matches(':focus-visible');
+    setPicker(HOME.collapsed);
+    const tile = $('#homeGrid .hm-tile.on') || $('#homeGrid .hm-tile');
+    if (keys && !HOME.collapsed && tile) tile.focus();   // it lies before the button in the page, so Tab would pass it by
+  };
+  document.addEventListener('mousedown', e => { if (!HOME.collapsed && !$('#home').hidden && !e.target.closest('#homeComposer, .menu, #modal')) setPicker(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !HOME.collapsed && !$('#home').hidden && $('#modal').hidden) { e.stopPropagation(); setPicker(false); $('#homeAll').focus(); } }, true);
+  $('#homeAttach').onclick = () => $('#homeFiles').click();
+  // Start with a sketch: the drawing goes with the new project's message
+  $('#homeSketch').onclick = () => openSketch(file => { HOME.files.push(file); renderFilesList(); const t = $('#homePrompt'); if (!t.value.trim()) t.value = 'Build this from my sketch: '; t.focus(); });
+  $('#homeFiles').onchange = e => { HOME.files.push(...e.target.files); e.target.value = ''; renderFilesList(); };
+  $('#homeComposer').addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); $('#homeComposer').classList.add('drop'); } });
+  $('#homeComposer').addEventListener('dragleave', () => $('#homeComposer').classList.remove('drop'));
+  $('#homeComposer').addEventListener('drop', e => { $('#homeComposer').classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); HOME.files.push(...e.dataTransfer.files); renderFilesList(); } });
+  $('#homePrompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); homeCreate(); } });
+  $('#homePrompt').addEventListener('input', () => { const t = $('#homePrompt'); t.style.height = 'auto'; t.style.height = Math.min(140, Math.max(38, t.scrollHeight)) + 'px'; t.style.overflowY = t.scrollHeight > 140 ? 'auto' : 'hidden'; });
+  let phIdx = 0;   // the example in the empty box changes now and then
+  setInterval(() => { const t = $('#homePrompt'); if (t && !$('#home').hidden && !t.value && document.activeElement !== t) t.placeholder = PROMPTS[phIdx = (phIdx + 1) % PROMPTS.length]; }, 4500);   // (after Quit the page is replaced: nothing to change then)
+  $('#homeCreate').onclick = () => homeCreate();
 
   function nameFromPrompt(text) {
     const words = text.split(/\n/)[0].replace(/[\\/:*?"<>|#%]+/g, ' ').split(/\s+/).filter(Boolean).slice(0, 7).join(' ');
@@ -621,7 +921,7 @@
   function openSkillImport() {
     const box = el('div', { class: 'skill-import' });
     const input = el('input', { type: 'text', placeholder: 'owner/name or https://github.com/owner/name', style: { width: '100%' } });
-    const look = el('button', { class: 'primary', text: 'Look' });
+    const look = el('button', { class: 'primary', text: 'Find skills' });
     const out = el('div', { class: 'skill-found' });
     const kb = n => n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
     look.onclick = async () => {
@@ -630,7 +930,7 @@
       try { r = await api('skills/github/list', { repo: input.value }); } catch (e) { out.innerHTML = ''; out.append(el('p', { class: 'warn', text: e.message })); return; }
       out.innerHTML = '';
       out.append(el('p', { class: 'small' }, el('b', { text: r.repo }), ' · ', String(r.skills.length) + ' skill' + (r.skills.length === 1 ? '' : 's') + '. Only text files are copied (SKILL.md and its references); scripts and programs are left out and never run.'));
-      out.append(el('details', { class: 'small' }, el('summary', { text: r.license ? 'Licence (read it before using the skills)' : 'No licence file found: ask the author before using these' }),
+      out.append(el('details', { class: 'small' }, el('summary', { text: r.license ? 'License (read it before using the skills)' : 'No license file found: ask the author before using these' }),
         el('pre', { class: 'skill-licence', text: r.license || '' })));
       const rows = r.skills.map(s => {
         const g = guessKind(s.name);
@@ -660,25 +960,25 @@
       out.append(el('div', { class: 'row', style: { marginTop: '10px' } }, go_));
     };
     input.addEventListener('keydown', e => { if (e.key === 'Enter') look.onclick(); });
-    box.append(el('p', { class: 'small', text: 'A repository of Claude skills (folders with a SKILL.md). Each skill you import becomes a tile under Skills: Claude builds the design in its style.' }),
+    box.append(el('p', { class: 'small', text: 'A repository of Claude skills (folders with a SKILL.md). Each skill you import becomes a tile under Skills: Claude builds the page in its style.' }),
       el('div', { class: 'row' }, input, look), out);
     modalOpen('Add skills from GitHub', box);
     $('#modal .modal-box').classList.add('wide');
     setTimeout(() => input.focus(), 50);
   }
-  async function cdCreate() {
-    const prompt = $('#cdPrompt').value.trim();
+  async function homeCreate() {
+    const prompt = $('#homePrompt').value.trim();
     const t = HOME.tile;
     const phrased = t.kind === 'type' || t.kind === 'skill';
     const rest = phrased ? prompt.slice(prompt.startsWith(t.phrase.trim()) ? t.phrase.trim().length : 0).replace(/^[\s:]+/, '') : '';
-    if (t.kind === 'type' && !rest) { toast('Finish the sentence (what the ' + t.name.toLowerCase() + ' is for), then Create.'); $('#cdPrompt').focus(); return; }
-    if (t.kind === 'skill' && !rest) { toast('Finish the sentence (what to make with the ' + t.name + ' skill), then Create.'); $('#cdPrompt').focus(); return; }
+    if (t.kind === 'type' && !rest) { toast('Finish the sentence (what it is for), then Create.'); $('#homePrompt').focus(); return; }
+    if (t.kind === 'skill' && !rest) { toast('Finish the sentence (what to make with the ' + t.name + ' skill), then Create.'); $('#homePrompt').focus(); return; }
     // a skill starts as its kind's page (a UI mockup, a 3D object...); a skill with no kind leaves the page to Claude
     const kindKey = t.kind === 'type' ? t.key : t.kind === 'skill' ? (t.skill.kind || undefined) : undefined;
     const skillId = t.kind === 'skill' ? t.skill.id : undefined;
     const example = t.kind === 'skill' ? skillExample(t.skill) : null;   // the skill's example as the starting page
     if (t.kind === 'template' && (HOME.templates === null || t.ds !== HOME.tplDs)) { toast('The templates are still loading; try again in a moment.'); return; }
-    const btn = $('#cdCreate');
+    const btn = $('#homeCreate');
     if (btn.disabled) return;
     btn.disabled = true;
     let made = null;   // a project this Create made, removed again if a later step fails
@@ -689,7 +989,7 @@
           if (!systemsList().length) throw new Error('Import a design system first.');
           toast('Choose the design system for it first.');
           btn.disabled = false;
-          $('#cdDs').click();
+          $('#homeDs').click();
           return;
         }
         const base = t.kind === 'template' ? t.t.name : phrased ? nameFromPrompt(rest) : prompt ? nameFromPrompt(prompt) : 'Untitled';
@@ -698,7 +998,7 @@
       }
       if (t.kind === 'template') page = (await newDesignUnique(project, t.t.name, t.ds, t.t.path)).path;
       else if (example) page = (await newDesignUnique(project, nameFromPrompt(rest), example.system, example.path)).path;
-      else if (HOME.where && !(t.kind === 'skill' && !kindKey)) page = (await newDesignUnique(project, phrased ? nameFromPrompt(rest) + ' (' + t.name + ')' : prompt ? nameFromPrompt(prompt) : 'Untitled design', null, null, kindKey)).path;
+      else if (HOME.where && !(t.kind === 'skill' && !kindKey)) page = (await newDesignUnique(project, phrased ? nameFromPrompt(rest) + ' (' + t.name + ')' : prompt ? nameFromPrompt(prompt) : 'Untitled page', null, null, kindKey)).path;
       const attach = [];
       for (const f of HOME.files) {
         try {
@@ -708,10 +1008,11 @@
           attach.push(j.path);
         } catch (e) { toast('Could not upload ' + f.name + ': ' + e.message, true); }
       }
-      // a kind's words go as written, as in Claude Design; the request carries the kind for Claude's brief
+      // a format's words go as written; the request carries the format's key for Claude's brief
       const text = !prompt ? '' : t.kind === 'blank' ? 'Build this page: ' + prompt : prompt;
       S.pendingAsk = (text || attach.length) ? { project, text: text || 'Look at the attached files.', attach, kind: kindKey || '', skill: skillId || '' } : null;
-      $('#cdPrompt').value = ''; $('#cdPrompt').style.height = ''; HOME.files = []; HOME.where = ''; HOME.tile = { kind: 'blank' };
+      $('#homePrompt').value = ''; $('#homePrompt').style.height = ''; HOME.files = []; HOME.where = ''; HOME.tile = { kind: 'blank' };
+      HOME.collapsed = true;   // the picker is put away with the page it started
       made = null;
       go(project, page);
       const madeWhat = page ? page.split('/').pop() : 'the project';
@@ -725,9 +1026,9 @@
   }
 
   // ---- the list: Projects, Design systems, Templates
-  $$('#cdTabs button').forEach(b => { b.onclick = () => { HOME.tab = b.dataset.tab; lsSet('tab', HOME.tab); HOME.sel.clear(); renderHomeList(); }; });
-  $$('.cd-view button').forEach(b => { b.onclick = () => { HOME.view = b.dataset.view; lsSet('view', HOME.view); renderHomeList(); }; });
-  $('#cdFilter').onchange = e => {
+  $$('#homeTabs button').forEach(b => { b.onclick = () => { HOME.tab = b.dataset.tab; lsSet('tab', HOME.tab); HOME.sel.clear(); renderHomeList(); }; });
+  $$('.hm-view button').forEach(b => { b.onclick = () => { HOME.view = b.dataset.view; lsSet('view', HOME.view); renderHomeList(); }; });
+  $('#homeFilter').onchange = e => {
     HOME.filter = e.target.value; lsSet('filter', HOME.filter); HOME.sel.clear(); renderHomeList();
     // choosing a design system's projects chooses that system for new designs too
     if (HOME.filter.startsWith('ds:') && systemsList().some(s => s.id === HOME.filter.slice(3))) { HOME.ds = HOME.filter.slice(3); lsSet('ds', HOME.ds); renderComposer(); }
@@ -737,16 +1038,16 @@
   $('#projectFilter').addEventListener('input', filterProjects);
   function sortBy(key) {
     HOME.sort = HOME.sort.key === key ? { key, dir: -HOME.sort.dir } : { key, dir: key === 'name' ? 1 : -1 };
-    lsSet('sort', HOME.sort); rerenderKeepFocus('#cdList thead .cd-sort[data-key="' + key + '"]');
+    lsSet('sort', HOME.sort); rerenderKeepFocus('#homeList thead .hm-sort[data-key="' + key + '"]');
   }
   function rerenderKeepFocus(sel) {   // the table is rebuilt; the keyboard stays on the same control
     renderHomeList();
     const e = sel && $(sel);
     if (e) e.focus();
   }
-  const rowSel = id => '#cdList tr[data-id="' + CSS.escape(id) + '"]';
+  const rowSel = id => '#homeList tr[data-id="' + CSS.escape(id) + '"]';
   function thumbFor(p) {
-    const s = el('span', { class: 'cd-rthumb' });
+    const s = el('span', { class: 'hm-rthumb' });
     if (p.thumbnail) s.style.backgroundImage = 'url("' + pageUrl(p.id, p.thumbnail) + '")';
     else if (p.mainThumb) s.style.backgroundImage = 'url("/api/thumb?' + qs({ project: p.id, path: p.mainPage }) + '")';
     else { s.classList.add('none'); if (p.pages) s.style.backgroundImage = 'url("' + PAGE_GLYPH + '")'; }   // its picture is still being made
@@ -758,20 +1059,24 @@
     const want = !p.favorite;
     try { await api('projects/meta', { project: p.id, favorite: want }); p.favorite = want; } catch (e) { toast(e.message, true); }
     HOME.favBusy.delete(p.id);
-    rerenderKeepFocus(rowSel(p.id) + ' .cd-star');
+    rerenderKeepFocus(rowSel(p.id) + ' .hm-star, #projectGrid .proof[data-id="' + CSS.escape(p.id) + '"] .star');
   }
   function renderHomeList() {
-    $$('#cdTabs button').forEach(b => { b.classList.toggle('on', b.dataset.tab === HOME.tab); b.setAttribute('aria-checked', b.dataset.tab === HOME.tab ? 'true' : 'false'); });
-    $$('.cd-view button').forEach(b => b.classList.toggle('on', b.dataset.view === HOME.view));
-    const fsel = $('#cdFilter');
+    $$('#homeTabs button').forEach(b => { b.classList.toggle('on', b.dataset.tab === HOME.tab); b.setAttribute('aria-checked', b.dataset.tab === HOME.tab ? 'true' : 'false'); });
+    $$('.hm-view button').forEach(b => { b.classList.toggle('on', b.dataset.view === HOME.view); b.setAttribute('aria-pressed', b.dataset.view === HOME.view ? 'true' : 'false'); });
+    const fsel = $('#homeFilter');
     fsel.hidden = HOME.tab !== 'projects';
     const settings = HOME.tab === 'settings';   // the Settings tab has no search, filter or view
-    $('#cdSearch').hidden = settings; $('.cd-view').hidden = settings;
+    $('#homeSearch').hidden = settings; $('.hm-view').hidden = settings;
+    const [title, sub] = HOME_HEADS[HOME.tab] || HOME_HEADS.projects;
+    $('#homeTitle').textContent = title; $('#homeSub').textContent = HOME.tab === 'projects' && !S.projects.length ? 'Bring in a ZIP, or try it with the sample.' : sub;
+    $('#importBox').hidden = HOME.tab !== 'projects' && HOME.tab !== 'systems';   // bringing a ZIP in: for projects and design systems
+    homeCounts();
     if (settings) {
       HOME.listTok++;
-      const box = $('#cdList'), grid = $('#projectGrid');
+      const box = $('#homeList'), grid = $('#projectGrid');
       box.innerHTML = ''; grid.innerHTML = ''; box.hidden = false; grid.hidden = true;
-      $('#cdBulk').hidden = true;
+      $('#homeBulk').hidden = true;
       renderSettingsTab(box);
       return;
     }
@@ -785,7 +1090,7 @@
       fsel.value = HOME.filter;
     }
     $('#projectFilter').placeholder = HOME.tab === 'projects' ? 'Search projects' : HOME.tab === 'systems' ? 'Search design systems' : 'Search templates';
-    const box = $('#cdList'), grid = $('#projectGrid');
+    const box = $('#homeList'), grid = $('#projectGrid');
     HOME.listTok++;
     box.innerHTML = ''; grid.innerHTML = '';
     box.hidden = false; grid.hidden = true;
@@ -796,8 +1101,8 @@
   }
   function sortHead(label, key, cls) {
     const on = HOME.sort.key === key;
-    return el('th', { class: cls || '' }, el('button', { class: 'cd-sort' + (on ? ' on' : ''), 'data-key': key, onclick: () => sortBy(key), title: 'Sort by ' + label.toLowerCase() },
-      label, on ? (HOME.sort.dir > 0 ? ' ▴' : ' ▾') : ''));
+    return el('th', { class: cls || '', 'aria-sort': on ? (HOME.sort.dir > 0 ? 'ascending' : 'descending') : null }, el('button', { class: 'hm-sort' + (on ? ' on' : ''), 'data-key': key, onclick: () => sortBy(key), title: 'Sort by ' + label.toLowerCase() },
+      label, on ? ico(HOME.sort.dir > 0 ? 'chevup' : 'down', 11) : null));
   }
   function projectsShown() {
     const q = $('#projectFilter').value.trim().toLowerCase();
@@ -820,49 +1125,57 @@
   function dsLink(p) {
     if (p.isDesignSystem) return el('span', { class: 'muted', text: 'This system' });
     if (!p.designSystem) return el('span', { class: 'muted', text: '—' });
-    return el('button', { class: 'link cd-dslink', text: titleOf(p.designSystem), title: 'Open the design system ' + titleOf(p.designSystem),
+    return el('button', { class: 'link hm-dslink', text: titleOf(p.designSystem), title: 'Open the design system ' + titleOf(p.designSystem),
       onclick: e => { e.stopPropagation(); go(p.designSystem); } });
   }
   function renderProjectsTab(box, grid) {
     const list = projectsShown();
-    if (!S.projects.length) { box.append(el('p', { class: 'cd-empty', text: 'No projects yet. Import a Claude Design export (below), or create one above.' })); return; }
-    if (!list.length) { box.append(el('p', { class: 'cd-empty', text: 'Nothing matches.' })); return; }
-    if (HOME.view === 'grid') { box.hidden = true; grid.hidden = false; grid.append(el('div', { class: 'grid' }, list.map(projCard))); return; }
+    if (!S.projects.length) {   // the first screen of a new person: an empty proof, and the two ways to begin (a page of one's own needs a design system)
+      box.append(el('div', { class: 'hm-empty-sheet' },
+        el('div', { class: 'crop' }, el('div', { class: 'tile', text: 'No projects yet' })),
+        el('p', { text: 'Bring in a ZIP you saved from Claude Design. New pages are made with the design system that comes in it.' }),
+        el('div', { class: 'row' },
+          el('button', { class: 'primary', text: 'Bring in a ZIP', onclick: () => { setIntake(false); $('#importPath').focus(); } }),
+          el('button', { text: 'Try it with a sample', title: 'Two made-up projects that come with the studio: a village fair, and its design system', onclick: e => { e.currentTarget.disabled = true; bringIn('sample', {}).then(() => { if (!S.projects.length) renderHomeList(); }); } }))));   // (the button again, when it did not work)
+      return;
+    }
+    if (!list.length) { box.append(el('p', { class: 'hm-empty', text: 'Nothing matches.' })); return; }
+    if (HOME.view === 'grid') { box.hidden = true; grid.hidden = false; const last = lastOpenedId(); grid.append(el('div', { class: 'grid sheet' }, list.map(p => projCard(p, p.id === last)))); return; }
     const pickable = list.filter(p => !p.isDesignSystem);   // design systems are changed one at a time, from their ⋯ menu
     const allOn = pickable.length > 0 && pickable.every(p => HOME.sel.has(p.id));
     const head = el('tr', {},
-      el('th', { class: 'cd-ck' }, el('input', { type: 'checkbox', 'aria-label': 'Select all', checked: allOn, disabled: !pickable.length, onchange: e => { pickable.forEach(p => e.target.checked ? HOME.sel.add(p.id) : HOME.sel.delete(p.id)); rerenderKeepFocus('#cdList thead .cd-ck input'); } })),
-      sortHead('Name', 'name', 'cd-name'), sortHead('Last viewed', 'viewed', 'cd-col-when'), sortHead('Design system', 'ds', 'cd-col-ds'), sortHead('Group', 'group', 'cd-col-group'), sortHead('Pages', 'pages', 'cd-num'), el('th', { class: 'cd-act' }));
+      el('th', { class: 'hm-ck' }, el('input', { type: 'checkbox', 'aria-label': 'Select all', checked: allOn, disabled: !pickable.length, onchange: e => { pickable.forEach(p => e.target.checked ? HOME.sel.add(p.id) : HOME.sel.delete(p.id)); rerenderKeepFocus('#homeList thead .hm-ck input'); } })),
+      sortHead('Name', 'name', 'hm-name'), sortHead('Last opened', 'viewed', 'hm-col-when'), sortHead('Design system', 'ds', 'hm-col-ds'), sortHead('Group', 'group', 'hm-col-group'), sortHead('Pages', 'pages', 'hm-num'), el('th', { class: 'hm-act' }));
     const rows = list.map(p => {
-      const more = el('button', { class: 'cd-icon', title: 'More', 'aria-label': 'More', text: '⋯', onclick: e => { e.stopPropagation(); projectMenu(p, more); } });
-      const star = el('button', { class: 'cd-icon cd-star' + (p.favorite ? ' on' : ''), title: p.favorite ? 'Remove from favorites' : 'Favorite', 'aria-label': 'Favorite', 'aria-pressed': p.favorite ? 'true' : 'false', text: p.favorite ? '★' : '☆', onclick: e => { e.stopPropagation(); toggleFavorite(p); } });
+      const more = el('button', { class: 'hm-icon', title: 'More', 'aria-label': 'More', onclick: e => { e.stopPropagation(); projectMenu(p, more); } }, ico('more', 16));
+      const star = el('button', { class: 'hm-icon hm-star' + (p.favorite ? ' on' : ''), title: p.favorite ? 'Remove from favorites' : 'Favorite', 'aria-label': 'Favorite', 'aria-pressed': p.favorite ? 'true' : 'false', onclick: e => { e.stopPropagation(); toggleFavorite(p); } }, ico('star', 15, { fill: !!p.favorite }));
       const pageName = p.mainPage ? p.mainPage.split('/').pop().replace(/\.dc\.html$|\.html?$/i, '') : '';
-      const tr = el('tr', { class: 'cd-row' + (HOME.sel.has(p.id) ? ' sel' : ''), tabindex: '0', title: p.id, 'data-id': p.id, onclick: () => go(p.id),
+      const tr = el('tr', { class: 'hm-row' + (HOME.sel.has(p.id) ? ' sel' : ''), tabindex: '0', title: p.id, 'data-id': p.id, onclick: () => go(p.id),
         onkeydown: e => { if (e.target !== e.currentTarget) return;   // Enter on a checkbox, star or ⋯ is theirs, not the row's
           if (e.key === 'Enter') go(p.id); if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); projectMenu(p, tr); } },
         oncontextmenu: e => { e.preventDefault(); projectMenu(p, tr); } },
-        el('td', { class: 'cd-ck', onclick: e => e.stopPropagation() }, p.isDesignSystem ? null : el('input', { type: 'checkbox', 'aria-label': 'Select ' + p.title, checked: HOME.sel.has(p.id), onchange: e => { e.target.checked ? HOME.sel.add(p.id) : HOME.sel.delete(p.id); rerenderKeepFocus(rowSel(p.id) + ' .cd-ck input'); } })),
-        el('td', { class: 'cd-name' }, el('span', { class: 'cd-namecell' }, thumbFor(p), el('span', { class: 'cd-ntext' },
-          el('span', { class: 'cd-title', text: p.title }),
-          p.isDesignSystem ? el('span', { class: 'cd-tag', text: 'Design system' }) : (/^untitled$/i.test(p.title) && pageName ? el('span', { class: 'cd-sub', text: pageName }) : null)))),
-        el('td', { class: 'cd-when cd-col-when' }, el('time', { title: new Date(viewedOf(p) * 1000).toLocaleString(), text: when(viewedOf(p)) })),
-        el('td', { class: 'cd-ds cd-col-ds' }, dsLink(p)),
-        el('td', { class: 'cd-group cd-col-group', text: p.group || '—' }),
-        el('td', { class: 'cd-num', text: String(p.pages) }),
-        el('td', { class: 'cd-act' }, more, star));
+        el('td', { class: 'hm-ck', onclick: e => e.stopPropagation() }, p.isDesignSystem ? null : el('input', { type: 'checkbox', 'aria-label': 'Select ' + p.title, checked: HOME.sel.has(p.id), onchange: e => { e.target.checked ? HOME.sel.add(p.id) : HOME.sel.delete(p.id); rerenderKeepFocus(rowSel(p.id) + ' .hm-ck input'); } })),
+        el('td', { class: 'hm-name' }, el('span', { class: 'hm-namecell' }, thumbFor(p), el('span', { class: 'hm-ntext' },
+          el('span', { class: 'hm-title', text: p.title }),
+          p.isDesignSystem ? el('span', { class: 'hm-tag', text: 'Design system' }) : (/^untitled$/i.test(p.title) && pageName ? el('span', { class: 'hm-sub', text: pageName }) : null)))),
+        el('td', { class: 'hm-when hm-col-when' }, p.viewed ? el('time', { title: new Date(p.viewed * 1000).toLocaleString(), text: when(p.viewed) }) : el('span', { title: 'Changed ' + new Date(viewedOf(p) * 1000).toLocaleString(), text: 'Not yet' })),
+        el('td', { class: 'hm-ds hm-col-ds' }, dsLink(p)),
+        el('td', { class: 'hm-group hm-col-group', text: p.group || '—' }),
+        el('td', { class: 'hm-num', text: String(p.pages) }),
+        el('td', { class: 'hm-act' }, more, star));
       return tr;
     });
-    box.append(el('table', { class: 'cd-table' }, el('thead', {}, head), el('tbody', {}, rows)));
+    box.append(el('table', { class: 'hm-table' }, el('thead', {}, head), el('tbody', {}, rows)));
   }
   function renderBulk() {
-    const bar = $('#cdBulk'); bar.innerHTML = '';
+    const bar = $('#homeBulk'); bar.innerHTML = '';
     const ids = HOME.tab === 'projects' ? [...HOME.sel] : [];
     bar.hidden = !ids.length;
     if (!ids.length) return;
     const chosen = ids.map(id => S.projects.find(p => p.id === id)).filter(p => p && !p.isDesignSystem);
     const allArchived = chosen.length > 0 && chosen.every(p => p.archived);
     const each = async (fn, done) => {
-      $$('#cdBulk button').forEach(b => { b.disabled = true; });   // one run at a time
+      $$('#homeBulk button').forEach(b => { b.disabled = true; });   // one run at a time
       for (const p of chosen) { try { await fn(p); } catch (e) { toast(p.title + ': ' + e.message, true); } }
       HOME.sel.clear(); await showHome(); if (done) toast(done);
     };
@@ -884,88 +1197,138 @@
     const q = $('#projectFilter').value.trim().toLowerCase();
     const list = S.projects.filter(p => p.isDesignSystem && (!q || p.title.toLowerCase().includes(q))).sort((a, b) => (a.archived ? 1 : 0) - (b.archived ? 1 : 0) || viewedOf(b) - viewedOf(a));
     const using = id => S.projects.filter(p => p.designSystem === id).length;
-    box.append(el('div', { class: 'cd-tabhead' }, el('div', { class: 'spacer' }),
-      el('button', { text: 'Import a Claude Design export…', onclick: () => { const b = $('#importBox'); b.open = true; b.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#importPath').focus(); } })));
-    if (!list.length) { box.append(el('p', { class: 'cd-empty', text: 'No design system yet. Import a Claude Design export that has one.' })); return; }
-    if (HOME.view === 'grid') { box.append(el('div', { class: 'grid' }, list.map(projCard))); return; }
-    box.append(el('table', { class: 'cd-table' },
-      el('thead', {}, el('tr', {}, el('th', { class: 'cd-name' }, 'Name'), el('th', { class: 'cd-col-when' }, 'Updated'), el('th', { class: 'cd-num' }, 'Templates'), el('th', { class: 'cd-num' }, 'Projects using it'), el('th', { class: 'cd-act' }))),
+    box.append(el('div', { class: 'hm-tabhead' }, el('div', { class: 'spacer' }),
+      el('button', { text: 'Import a Claude Design export…', onclick: () => { setIntake(false); $('#importBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#importPath').focus(); } })));
+    if (!list.length) { box.append(el('p', { class: 'hm-empty', text: q ? 'Nothing matches.' : 'No design system yet. Import a Claude Design export that has one.' })); return; }
+    if (HOME.view === 'grid') { box.append(el('div', { class: 'grid sheet' }, list.map(p => projCard(p, false)))); return; }
+    box.append(el('table', { class: 'hm-table' },
+      el('thead', {}, el('tr', {}, el('th', { class: 'hm-name' }, 'Name'), el('th', { class: 'hm-col-when' }, 'Updated'), el('th', { class: 'hm-num' }, 'Templates'), el('th', { class: 'hm-num' }, 'Projects using it'), el('th', { class: 'hm-act' }))),
       el('tbody', {}, list.map(p => {
-        const more = el('button', { class: 'cd-icon', title: 'More', 'aria-label': 'More', text: '⋯', onclick: e => { e.stopPropagation(); projectMenu(p, more); } });
+        const more = el('button', { class: 'hm-icon', title: 'More', 'aria-label': 'More', onclick: e => { e.stopPropagation(); projectMenu(p, more); } }, ico('more', 16));
         const nT = HOME.allTemplates && HOME.allTemplates[p.id] != null ? String(HOME.allTemplates[p.id]) : '…';
-        return el('tr', { class: 'cd-row', tabindex: '0', onclick: () => go(p.id), onkeydown: e => { if (e.target === e.currentTarget && e.key === 'Enter') go(p.id); } },
-          el('td', { class: 'cd-name' }, el('span', { class: 'cd-namecell' }, thumbFor(p), el('span', { class: 'cd-ntext' },
-            el('span', { class: 'cd-title', text: p.title }), p.archived ? el('span', { class: 'cd-sub', text: 'Archived' }) : null))),
-          el('td', { class: 'cd-when cd-col-when', text: when(p.modified / 1e9) }),
-          el('td', { class: 'cd-num ds-count', 'data-ds': p.id, text: nT }),
-          el('td', { class: 'cd-num', text: String(using(p.id)) }),
-          el('td', { class: 'cd-act' }, more));
+        return el('tr', { class: 'hm-row', tabindex: '0', onclick: () => go(p.id), onkeydown: e => { if (e.target === e.currentTarget && e.key === 'Enter') go(p.id); } },
+          el('td', { class: 'hm-name' }, el('span', { class: 'hm-namecell' }, thumbFor(p), el('span', { class: 'hm-ntext' },
+            el('span', { class: 'hm-title', text: p.title }), p.archived ? el('span', { class: 'hm-sub', text: 'Archived' }) : null))),
+          el('td', { class: 'hm-when hm-col-when', text: when(p.modified / 1e9) }),
+          el('td', { class: 'hm-num ds-count', 'data-ds': p.id, text: nT }),
+          el('td', { class: 'hm-num', text: String(using(p.id)) }),
+          el('td', { class: 'hm-act' }, more));
       }))));
     // template counts, fetched once
-    if (!HOME.allTemplates) {
-      HOME.allTemplates = {};
+    if (!HOME.allTemplates || S.projects.some(x => x.isDesignSystem && HOME.allTemplates[x.id] == null)) {
+      HOME.allTemplates = HOME.allTemplates || {};
       S.projects.filter(x => x.isDesignSystem).forEach(p => api('templates?' + qs({ project: p.id })).then(r => { HOME.allTemplates[p.id] = r.templates.length; $$('.ds-count[data-ds="' + CSS.escape(p.id) + '"]').forEach(td => { td.textContent = String(r.templates.length); }); }).catch(() => {}));
     }
   }
   async function renderTemplatesTab(box, grid) {
     const ds = HOME.ds || (systemsList()[0] || {}).id;
-    if (!ds) { box.append(el('p', { class: 'cd-empty', text: 'No design system yet.' })); return; }
-    box.append(el('p', { class: 'cd-loading', text: 'Loading templates…' }));
+    if (!ds) { box.append(el('p', { class: 'hm-empty', text: 'No design system yet.' })); return; }
+    box.append(el('p', { class: 'hm-loading', text: 'Loading templates…' }));
     const tok = ++HOME.listTok;
     let r;
-    try { r = await api('templates?' + qs({ project: ds })); } catch (e) { if (HOME.tab === 'templates' && tok === HOME.listTok) { box.innerHTML = ''; box.append(el('p', { class: 'cd-empty', text: e.message })); } return; }
+    try { r = await api('templates?' + qs({ project: ds })); } catch (e) { if (HOME.tab === 'templates' && tok === HOME.listTok) { box.innerHTML = ''; box.append(el('p', { class: 'hm-empty', text: e.message })); } return; }
     if (HOME.tab !== 'templates' || tok !== HOME.listTok) return;
     box.innerHTML = '';
     const q = $('#projectFilter').value.trim().toLowerCase();
     const list = r.templates.filter(t => !q || (t.name + ' ' + (t.section || '') + ' ' + t.description).toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
-    const use = t => { HOME.where = ''; HOME.ds = r.designSystem; HOME.tile = { kind: 'template', t, ds: r.designSystem }; HOME.collapsed = false; renderComposer(); window.scrollTo({ top: 0, behavior: 'smooth' }); $('#home').scrollTo({ top: 0, behavior: 'smooth' }); setTimeout(() => $('#cdPrompt').focus(), 300); };
+    const use = t => { HOME.where = ''; HOME.ds = r.designSystem; HOME.tile = { kind: 'template', t, ds: r.designSystem }; HOME.collapsed = true; renderComposer(); $('#homePrompt').focus(); };
     const open = t => go(r.designSystem, t.path);
-    if (!list.length) { box.append(el('p', { class: 'cd-empty', text: 'Nothing matches.' })); return; }
-    const thumb = t => el('span', { class: 'cd-rthumb', style: { backgroundImage: 'url("/api/thumb?' + qs({ project: r.designSystem, path: t.path }) + '")' } });
+    if (!list.length) { box.append(el('p', { class: 'hm-empty', text: 'Nothing matches.' })); return; }
+    const thumb = t => el('span', { class: 'hm-rthumb', style: { backgroundImage: 'url("/api/thumb?' + qs({ project: r.designSystem, path: t.path }) + '")' } });
     if (HOME.view === 'grid') {
-      box.append(el('div', { class: 'ov-grid' }, list.map(t => el('div', { class: 'ov-card cd-tcard', tabindex: '0', onclick: () => open(t), onkeydown: e => { if (e.target === e.currentTarget && e.key === 'Enter') open(t); } },
-        el('div', { class: 'ov-thumb', style: { backgroundImage: 'url("/api/thumb?' + qs({ project: r.designSystem, path: t.path }) + '")' } }),
-        el('div', { class: 'ov-name' }, el('span', { text: t.name }), t.review ? el('span', { class: 'rv ' + t.review, text: REVIEW_NAMES[t.review] }) : null),
-        el('div', { class: 'ov-meta' }, (t.section || 'Other') + ' · ', el('button', { class: 'link', text: 'Use', onclick: e => { e.stopPropagation(); use(t); } }))))));
+      box.append(el('div', { class: 'grid sheet' }, list.map(t => proofCard({
+        href: '#/p/' + encodeURIComponent(r.designSystem) + '/' + encPath(t.path), title: t.name, tip: t.description || t.name,
+        thumb: 'url("/api/thumb?' + qs({ project: r.designSystem, path: t.path }) + '")', slug: t.section || 'Other',
+        tag: t.review ? el('span', { class: 'rv ' + t.review, text: REVIEW_NAMES[t.review] }) : null,
+        actions: [el('button', { class: 'use', text: 'Use', title: 'Start a new page from this template', onclick: e => { e.stopPropagation(); use(t); } })] }))));
       return;
     }
-    box.append(el('table', { class: 'cd-table' },
-      el('thead', {}, el('tr', {}, el('th', { class: 'cd-name' }, 'Name'), el('th', { class: 'cd-col-group' }, 'Section'), el('th', { class: 'cd-col-group' }, 'Design system'), el('th', {}, 'Review'), el('th', { class: 'cd-act' }))),
-      el('tbody', {}, list.map(t => el('tr', { class: 'cd-row', tabindex: '0', title: t.description || t.name, onclick: () => open(t), onkeydown: e => { if (e.target === e.currentTarget && e.key === 'Enter') open(t); } },
-        el('td', { class: 'cd-name' }, el('span', { class: 'cd-namecell' }, thumb(t), el('span', { class: 'cd-ntext' }, el('span', { class: 'cd-title', text: t.name })))),
-        el('td', { class: 'cd-group cd-col-group', text: t.section || '—' }),
-        el('td', { class: 'cd-group cd-col-group', text: titleOf(r.designSystem) }),
+    box.append(el('table', { class: 'hm-table' },
+      el('thead', {}, el('tr', {}, el('th', { class: 'hm-name' }, 'Name'), el('th', { class: 'hm-col-group' }, 'Section'), el('th', { class: 'hm-col-group' }, 'Design system'), el('th', {}, 'Review'), el('th', { class: 'hm-act' }))),
+      el('tbody', {}, list.map(t => el('tr', { class: 'hm-row', tabindex: '0', title: t.description || t.name, onclick: () => open(t), onkeydown: e => { if (e.target === e.currentTarget && e.key === 'Enter') open(t); } },
+        el('td', { class: 'hm-name' }, el('span', { class: 'hm-namecell' }, thumb(t), el('span', { class: 'hm-ntext' }, el('span', { class: 'hm-title', text: t.name })))),
+        el('td', { class: 'hm-group hm-col-group', text: t.section || '—' }),
+        el('td', { class: 'hm-group hm-col-group', text: titleOf(r.designSystem) }),
         el('td', {}, t.review ? el('span', { class: 'rv ' + t.review, text: REVIEW_NAMES[t.review] }) : '—'),
-        el('td', { class: 'cd-act' }, el('button', { class: 'cd-use', text: 'Use', title: 'Start a new design from this template', onclick: e => { e.stopPropagation(); use(t); } })))))));
+        el('td', { class: 'hm-act' }, el('button', { class: 'hm-use', text: 'Use', title: 'Start a new page from this template', onclick: e => { e.stopPropagation(); use(t); } })))))));
   }
-  function projCard(p) {
-    const thumb = el('div', { class: 'thumb' });
-    if (p.thumbnail) thumb.style.backgroundImage = 'url("' + pageUrl(p.id, p.thumbnail) + '")';
-    else if (p.mainThumb) { thumb.classList.add('page-thumb'); thumb.style.backgroundImage = 'url("/api/thumb?' + qs({ project: p.id, path: p.mainPage }) + '")'; }
-    else { thumb.classList.add('empty-thumb'); thumb.textContent = p.pages ? 'No picture yet' : 'Empty project'; }
+  // The project most recently opened, flagged on the contact sheet (nothing is flagged until one has been opened).
+  function lastOpenedId() {
+    let best = null;
+    for (const p of S.projects) if (!p.archived && p.viewed && (!best || p.viewed > best.viewed)) best = p;
+    return best ? best.id : null;
+  }
+  const whenLow = t => { const w = when(t); return /^(Just|Yesterday)/.test(w) ? w.charAt(0).toLowerCase() + w.slice(1) : w; };
+  // One proof on the contact sheet: the page's picture on a white sheet with crop marks round it, its name (a link),
+  // and a line in mono under it. Projects, design systems and templates all use it. o: { href, title, sub, tip, thumb (a CSS
+  // background-image), thumbClass, note (words in place of a picture), flag, tag, slug, actions: [buttons], onMenu(anchor), id }
+  function proofCard(o) {
+    const pic = el('a', { class: 'crop', href: o.href, tabindex: '-1', 'aria-hidden': 'true' },
+      o.flag ? el('span', { class: 'flag', text: o.flag }) : null,
+      el('span', { class: 'tile' + (o.thumbClass ? ' ' + o.thumbClass : ''), style: o.thumb ? { backgroundImage: o.thumb } : null }, o.note ? el('span', { class: 'note', text: o.note }) : null));
+    const name = el('div', { class: 'name' },
+      el('a', { class: 'title', href: o.href, title: o.tip || o.title }, el('span', { text: o.title }), o.sub ? el('span', { class: 'sub', text: o.sub }) : null),
+      o.tag || null, ...(o.actions || []));
+    return el('article', { class: 'proof' + (o.flag ? ' first' : ''), 'data-id': o.id || null, oncontextmenu: o.onMenu ? (e => { e.preventDefault(); o.onMenu(e.currentTarget); }) : null },
+      pic, name, el('div', { class: 'slug', text: o.slug, title: o.slug }));
+  }
+  function projCard(p, last) {
+    let thumb = null, thumbClass = '', note = '';
+    if (p.thumbnail) thumb = 'url("' + pageUrl(p.id, p.thumbnail) + '")';
+    else if (p.mainThumb) { thumbClass = 'page-thumb'; thumb = 'url("/api/thumb?' + qs({ project: p.id, path: p.mainPage }) + '")'; }
+    else { thumbClass = 'empty-thumb'; note = p.pages ? 'No picture yet' : 'Empty project'; }
     const pageName = p.mainPage ? p.mainPage.split('/').pop().replace(/\.dc\.html$|\.html?$/i, '') : '';
-    const pm = el('span', { class: 'pmore', title: 'Rename, group, archive…', text: '⋯', onclick: e => { e.stopPropagation(); projectMenu(p, pm); } });
-    // The menu also opens with a right-click, or from the keyboard (Menu key, Shift+F10) on the focused card.
-    return el('button', { class: 'proj', title: p.id, onclick: () => go(p.id), oncontextmenu: e => { e.preventDefault(); projectMenu(p, e.currentTarget); } }, thumb, pm,
-      el('div', { class: 'meta' },
-        el('div', { class: 'title' }, p.favorite ? el('span', { class: 'cd-starmini', text: '★ ' }) : null, p.title, /^untitled$/i.test(p.title) && pageName ? el('span', { class: 'subtitle', text: ' · ' + pageName }) : null,
-          p.isDesignSystem ? el('span', { class: 'tag', text: 'Design system' }) : null),
-        el('div', { class: 'muted small', text: p.pages + ' page' + (p.pages === 1 ? '' : 's') + ' · ' + (p.group ? p.group + ' · ' : '') + when(viewedOf(p)) }),
-        !p.isDesignSystem && p.designSystem ? el('div', { class: 'muted small cd-card-ds', text: '◧ ' + titleOf(p.designSystem) }) : null));
+    const more = el('button', { class: 'ic-btn pmore', title: 'Rename, group, archive…', 'aria-label': 'More', onclick: e => { e.stopPropagation(); projectMenu(p, more); } }, ico('more', 16));
+    const star = p.isDesignSystem ? null : el('button', { class: 'ic-btn star' + (p.favorite ? ' on' : ''), title: p.favorite ? 'Remove from favorites' : 'Favorite', 'aria-label': 'Favorite', 'aria-pressed': p.favorite ? 'true' : 'false',
+      onclick: e => { e.stopPropagation(); toggleFavorite(p); } }, ico('star', 15, { fill: !!p.favorite }));
+    // The menu also opens with a right-click, or from its button (the card's ⋯) by keyboard.
+    return proofCard({ id: p.id, href: '#/p/' + encodeURIComponent(p.id), title: p.title, sub: /^untitled$/i.test(p.title) && pageName ? ' · ' + pageName : '',
+      tip: (p.title === p.id ? p.title : p.title + '\n' + p.id) + (!p.isDesignSystem && p.designSystem ? '\nDesign system: ' + titleOf(p.designSystem) : ''),
+      thumb, thumbClass, note, flag: last ? 'Last opened' : '', tag: p.archived ? el('span', { class: 'tag', text: 'Archived' }) : null,
+      slug: p.isDesignSystem ? 'Design system · ' + p.pages + ' page' + (p.pages === 1 ? '' : 's') + ' · ' + whenLow(viewedOf(p))
+        : p.pages + ' page' + (p.pages === 1 ? '' : 's') + ' · ' + (p.group ? p.group + ' · ' : '') + (p.viewed ? 'opened ' : 'changed ') + whenLow(viewedOf(p)),
+      actions: [star, more], onMenu: a => projectMenu(p, a) });
   }
+  // the strip that brings a ZIP in: one line, folded away when it is not wanted (remembered)
+  function renderIntake() {
+    const f = !!HOME.intakeFolded, b = $('#importFold');
+    $('#importBox').classList.toggle('folded', f);
+    b.setAttribute('aria-expanded', f ? 'false' : 'true');
+    b.title = f ? 'Show the strip to bring in a ZIP' : 'Fold this strip away'; b.setAttribute('aria-label', b.title);
+    b.replaceChildren(ico(f ? 'down' : 'chevup', 15));
+  }
+  function setIntake(folded) { HOME.intakeFolded = folded; lsSet('intakeFolded', folded); renderIntake(); }
+  $('#importFold').onclick = () => setIntake(!HOME.intakeFolded);
+  $('#importBox').addEventListener('click', e => { if (HOME.intakeFolded && e.target.closest('.intake-row') && e.target.id !== 'importFold') setIntake(false); });
+  renderIntake();
   $('#importBtn').onclick = async () => {
     const zipPath = $('#importPath').value.trim().replace(/^"|"$/g, '');
-    if (!zipPath) return;
-    $('#importMsg').textContent = 'Importing…';
+    if (zipPath) await bringIn('import', { zipPath });
+  };
+  async function bringIn(how, body) {   // a ZIP of the person's own, or the sample that comes with the studio
+    const msg = $('#importMsg');
+    msg.hidden = false; msg.textContent = 'Importing…';
     $('#importBtn').disabled = true;   // a second click would unpack the same ZIP at the same time
     try {
-      const r = await api('import', { zipPath });
-      $('#importMsg').textContent = r.message;
+      const r = await api(how, body);
+      msg.textContent = r.message;
       HOME.allTemplates = null;
-      showHome();
-    } catch (e) { $('#importMsg').textContent = e.message; }
+      await showHome();
+      if (how === 'sample') picturesComing(r.added, 30);
+    } catch (e) { msg.textContent = e.message; }
     $('#importBtn').disabled = false;
-  };
+  }
+  function picturesComing(names, tries) {   // they are made one by one in the background: each card gets its own as soon as it is there
+    if (names.length && tries) setTimeout(async () => {
+      let now;
+      try { now = (await api('projects')).projects; } catch (e) { return; }
+      if ($('#home').hidden) return;
+      const late = names.filter(n => !now.some(p => p.id === n && (p.mainThumb || p.thumbnail)));
+      if (late.length < names.length) { S.projects = now; renderHomeList(); }
+      picturesComing(late, tries - 1);
+    }, 1500);
+  }
+  $('#importPath').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#importBtn').click(); } });
 
   // ------------------------------------------------------------ engine
   // Which AI answers the chat: chosen in the home page's Settings tab (studio-settings.json "engine"). Claude Code,
@@ -985,7 +1348,7 @@
   }
   function showModel(id) {
     id = id || MODELS[0][0];
-    $('#cdModelName').textContent = usesClaudeModel() ? modelLabel(id) : engineModelText();
+    $('#homeModelName').textContent = usesClaudeModel() ? modelLabel(id) : engineModelText();
     const sel = $('#modelSel');
     if (sel) {
       if (![...sel.options].some(o => o.value === id)) sel.append(el('option', { value: id, text: id }));
@@ -1008,7 +1371,7 @@
     b.className = 'badge ' + (S.engine.fallback ? 'warn' : S.engine.chosen === 'queue' ? 'queue' : 'ready');
     b.title = S.engine.fallback ? ENGINE_NAMES[S.engine.setting] + ' is chosen but not ready, so ' + ENGINE_NAMES[S.engine.chosen] + ' answers for now. Click to see why.'
       : 'Messages go to ' + ENGINE_NAMES[S.engine.chosen] + '. Click to change it in Settings.';
-    $('#cdEngineName').textContent = ENGINE_NAMES[S.engine.chosen];
+    $('#homeEngineName').textContent = ENGINE_NAMES[S.engine.chosen];
     const ta = $('#askText');   // the chat's box names who answers
     if (ta) ta.placeholder = ta.placeholder.replace(/^Message [^…]*…/, 'Message ' + engineWho() + '…');
     showModel(S.settings && S.settings.model);
@@ -1017,11 +1380,9 @@
   function openSettings(section) {
     if (section) { HOME.settingsSec = section; lsSet('settingsSec', section); }
     HOME.tab = 'settings'; lsSet('tab', 'settings');
-    if (S.project) go(null); else { renderHomeList(); }
-    setTimeout(() => { const t = $('#cdTabs'); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50);
+    if (S.project) go(null); else { renderHomeList(); $('#homePage').scrollTo({ top: 0 }); }
   }
   $('#engineBadge').onclick = () => { if (S.project) { setRightTab('ask'); setPhoneView('chat'); } else openSettings('engine'); };
-  $('#homeSettingsBtn').onclick = () => openSettings();
 
   // ---- the Settings tab: sections down the left, one shown at a time. A new setting gets a section here.
   const SETTINGS_SECTIONS = [
@@ -1246,7 +1607,7 @@
   function renderAboutSettings(box) {
     const s = S.settings || {};
     box.append(el('div', { class: 'st-card' }, el('div', { class: 'st-cbody' },
-      el('p', { class: 'small' }, 'Projects folder: ', el('code', { text: ($('#projectsDir').textContent || '').replace(/^Projects folder: /, '') || '…' })),
+      el('p', { class: 'small' }, 'Projects folder: ', el('code', { text: $('#projectsDir').textContent || '…' })),
       el('p', { class: 'small' }, 'Settings are kept in ', el('code', { text: 'studio-settings.json' }), ' in the Design Studio folder. A key for your own LLM is kept apart, sealed, in ', el('code', { text: 'studio-secrets.json' }), '.'),
       el('p', { class: 'small' }, 'Running on port ' + (s._port || '…') + (s._sandbox ? ': a test studio, whose settings are not saved.' : '.')))));
   }
@@ -1256,13 +1617,16 @@
     $('#home').hidden = true; $('#workspace').hidden = false;
     if (S.project === project) return;
     if (!S.projects.some(p => p.id === project)) { try { S.projects = (await api('projects')).projects; } catch (e) { /* titles fall back to folder names */ } }
+    keepDraft();
     S.project = project; S.path = null; S.sel = null; S.manifest = null;
     S.openFolders = new Set();
-    api('projects/meta', { project, viewed: true }).catch(() => {});   // the home page's Last viewed
     const [t, c, meta] = await Promise.all([api('tree?' + qs({ project })), api('comments?' + qs({ project })),
       api('projectmeta?' + qs({ project })).catch(() => ({ sections: {} }))]);
+    // the home page's Last opened: written after the project's file was read, not at the same moment (Windows refuses a read of a
+    // file that is being replaced, and the studio would answer that read with an error)
+    api('projects/meta', { project, viewed: true }).catch(() => {});
     S.files = t.files; S.filesOrigin = t.origin || ''; S.comments = []; gotComments(c.comments || []); S.meta = meta;
-    S.attach = []; S.reqSeen = {};
+    S.attach = (DRAFTS[project] || {}).files || []; S.reqSeen = {};
     await loadReviews();
     renderTree(); renderSystem(); refreshRequests();
     if (S.rightTab === 'ask') renderAsk();
@@ -1280,10 +1644,10 @@
   function renderCrumbs() {
     const c = $('#crumbs'); c.innerHTML = '';
     const proj = S.projects.find(p => p.id === S.project);
-    c.append(el('span', { text: '›' }), el('a', { href: '#/p/' + encodeURIComponent(S.project), text: proj ? proj.title : S.project }));
+    c.append(el('a', { href: '#/p/' + encodeURIComponent(S.project), text: proj ? proj.title : S.project, title: proj ? proj.title : S.project }));   // (the whole name, when the bar is too narrow for it)
     if (S.path) {
       const cut = S.path.lastIndexOf('/');
-      c.append(el('span', { text: '›' }), el('span', { class: 'file', title: S.path },
+      c.append(el('span', { class: 'sep', text: '/' }), el('span', { class: 'file', title: S.path },
         cut > 0 ? el('span', { class: 'dir', text: S.path.slice(0, cut + 1) }) : null, S.path.slice(cut + 1)));
     }
     document.title = (S.path ? S.path.split('/').pop() + ' · ' : '') + 'Design Studio';
@@ -1302,8 +1666,11 @@
     const filter = $('#fileFilter').value.trim().toLowerCase();
     const files = filter ? S.files.filter(f => f.path.toLowerCase().includes(filter)) : S.files;
     if (S.path) { const parts = S.path.split('/'); for (let i = 1; i < parts.length; i++) S.openFolders.add(parts.slice(0, i).join('/')); }
-    const box = $('#fileTree'); box.innerHTML = '';
+    const box = $('#fileTree');
+    const was = document.activeElement && box.contains(document.activeElement) ? (document.activeElement.closest('[data-path]') || {}).dataset : null;   // the keyboard stays on the same row
+    box.innerHTML = '';
     box.append(renderDir(buildTree(files), !!filter));
+    if (was && was.path) { const again = [...box.querySelectorAll('.node')].find(n => n.dataset.path === was.path); if (again) again.focus(); }
   }
   function renderDir(node, expandAll) {
     const ul = el('ul', { class: 'tree' });
@@ -1311,8 +1678,8 @@
       const d = node.dirs[name];
       const open = expandAll || S.openFolders.has(d.path);
       const li = el('li');
-      const fnode = el('div', { class: 'node', title: 'Drop files here to upload them into ' + d.path, onclick: () => { open ? S.openFolders.delete(d.path) : S.openFolders.add(d.path); renderTree(); } },
-        el('span', { class: 'ico', text: open ? '▾' : '▸' }), el('span', { class: 'name', text: name }));
+      const fnode = asButton(el('div', { class: 'node', title: 'Drop files here to upload them into ' + d.path, 'data-path': d.path + '/', onclick: () => { open ? S.openFolders.delete(d.path) : S.openFolders.add(d.path); renderTree(); } },
+        el('span', { class: 'ico' }, ico(open ? 'folderopen' : 'folder', 14)), el('span', { class: 'name', text: name })), open);
       fnode.addEventListener('dragover', e => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); e.stopPropagation(); fnode.classList.add('drop'); } });
       fnode.addEventListener('dragleave', () => fnode.classList.remove('drop'));
       fnode.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); fnode.classList.remove('drop'); uploadInto(e.dataTransfer.files, d.path); });
@@ -1323,16 +1690,18 @@
     const pages = node.files.filter(f => isHtml(f.path)), rest = node.files.filter(f => !isHtml(f.path));
     for (const f of [...pages, ...rest]) {
       const name = f.path.split('/').pop();
-      const more = el('button', { class: 'more', title: 'More', text: '⋯', onclick: e => { e.stopPropagation(); fileMenu(f.path, more); } });
-      const node = el('div', {
-        class: 'node' + (isHtml(f.path) ? ' page' : '') + (f.path === S.path ? ' cur' : ''),
-        title: isHtml(f.path) ? '' : f.path, onclick: () => { hideHoverThumb(); go(S.project, f.path); }
-      }, el('span', { class: 'ico', text: isHtml(f.path) ? '◧' : (isText(f.path) ? '≡' : '·') }), el('span', { class: 'name', text: name }),
-        f.author ? el('span', { class: 'who who-' + (f.author.engine || ''), text: f.author.short, title: f.author.label }) : null, more);
+      const more = el('button', { class: 'more', title: 'More', 'aria-label': 'More', onclick: e => { e.stopPropagation(); fileMenu(f.path, more); } }, ico('more', 15));
+      const node = asLink(el('div', {
+        class: 'node' + (isHtml(f.path) ? ' page' : '') + (f.path === S.path ? ' cur' : ''), 'data-path': f.path,
+        title: f.path, onclick: () => { hideHoverThumb(); go(S.project, f.path); }
+      }, el('span', { class: 'ico' }, ico(isHtml(f.path) ? 'page' : (isText(f.path) ? 'code' : 'file'), 14)), el('span', { class: 'name', text: name }),
+        f.author ? el('span', { class: 'who who-' + (f.author.engine || ''), text: f.author.short, title: f.author.label }) : null, more), f.path === S.path);
       if (!isHtml(f.path)) node.title = f.path + '\n' + (f.author ? f.author.label : (S.filesOrigin || ''));
       if (isHtml(f.path)) {
         node.addEventListener('mouseenter', () => showHoverThumb(f.path, node));
         node.addEventListener('mouseleave', hideHoverThumb);
+        node.addEventListener('focus', () => showHoverThumb(f.path, node));   // the picture of the page shows for the keyboard too
+        node.addEventListener('blur', hideHoverThumb);
       }
       ul.append(el('li', {}, node));
     }
@@ -1341,29 +1710,33 @@
   $('#fileFilter').addEventListener('input', renderTree);
   function fileMenu(path, anchor) {
     $$('.menu.floating').forEach(m => m.remove());
-    const r = anchor.getBoundingClientRect();
-    const m = el('div', { class: 'menu floating', style: { position: 'fixed', left: Math.min(window.innerWidth - 230, r.left) + 'px', top: (r.bottom + 2) + 'px' } },
+    const m = el('div', { class: 'menu floating', style: { position: 'fixed' } },
       // In the design system only templates are grouped by section; its specimen cards and other pages are not.
       isHtml(path) && (!S.projects.some(p => p.id === S.project && p.isDesignSystem) || (S.manifest && (S.manifest.templates || []).some(t => t.path === path)))
-        ? el('button', { text: 'Move to section…', title: 'Sections group the designs on the project page', onclick: async () => {
+        ? el('button', { text: 'Move to section…', title: 'Sections group the pages on the project page', onclick: async () => {
         m.remove();
         const sections = (S.meta && S.meta.sections) || {};
         const existing = [...new Set(Object.values(sections))].sort();
         const v = await askText('Section', sections[path] || '', 'Move', existing,
-          'Designs in the same section sit together on the project page. Leave it empty for none.' + (existing.length ? ' Sections now: ' + existing.join(', ') + '.' : ''));
+          'Pages in the same section sit together on the project page. Leave it empty for none.' + (existing.length ? ' Sections now: ' + existing.join(', ') + '.' : ''));
         if (v === null) return;
         try { const r2 = await api('pages/section', { project: S.project, path, section: v }); S.meta = Object.assign(S.meta || {}, { sections: r2.sections }); renderPages(); if (!S.path) renderOverview(); } catch (e) { toast(e.message, true); }
       } }) : null,
       el('button', { text: 'Duplicate', onclick: async () => { m.remove(); try { const x = await api('duplicate', { project: S.project, path }); await reloadTree(); go(S.project, x.path); toast('Duplicated as ' + x.path); } catch (e) { toast(e.message, true); } } }),
       el('button', { text: 'Rename…', onclick: async () => {
-        m.remove(); const v = await askText('Rename', path, 'Rename'); if (!v || v === path) return;
+        m.remove(); let v = await askText('Rename', path, 'Rename'); if (!v || v === path) return;
+        const end = (path.match(/(\.dc)?\.html?$/i) || [''])[0];
+        if (end && !isText(v) && !SHOWN_RE.test(v)) v += end;   // typed without its ending: without one it is no page any more, and gone from the list
+        if (S.path === path && !(await leaveAll())) return;   // while the page still has its name
         try { const x = await api('rename', { project: S.project, path, newPath: v }); await reloadPageNotes(); await reloadTree(); if (S.path === path) go(S.project, x.path); } catch (e) { toast(e.message, true); }
       } }),
       el('button', { class: 'danger', text: 'Delete', onclick: async () => {
         m.remove(); if (!(await askConfirm('Delete', 'Move ' + path + ' to the project\'s trash (.studio/trash)?', 'Delete'))) return;
+        if (S.path === path) { S.ed = null; S.kept = null; S.editing = null; S.codeDirty = false; KB.editingNotes = false; }   // what was not saved on it goes with it
         try { await api('delete', { project: S.project, path }); await reloadTree(); if (S.path === path) go(S.project); toast('Moved to trash'); } catch (e) { toast(e.message, true); }
       } }));
     document.body.append(m);
+    placeMenu(m, anchor);
     setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
   }
 
@@ -1386,14 +1759,14 @@
     if (m.templates.length) {
       box.append(el('h3', { text: 'Templates (' + m.templates.length + ')' }));
       for (const t of m.templates) {
-        box.append(el('div', { class: 'sys-item', onclick: () => go(S.project, t.path) },
+        box.append(asLink(el('div', { class: 'sys-item', onclick: () => go(S.project, t.path) },
           el('div', { class: 'thumb', style: { backgroundImage: thumbCss(t.path) } }),
           el('div', { class: 'row' }, el('strong', { text: t.name }), reviewChip(t.path), el('div', { class: 'spacer' }),
             el('button', { class: 'link', text: 'New copy', title: 'Duplicate as a new page', onclick: async e => {
               e.stopPropagation();
               try { const x = await api('duplicate', { project: S.project, path: t.path }); await reloadTree(); go(S.project, x.path); toast('New page: ' + x.path); } catch (er) { toast(er.message, true); }
             } })),
-          t.description ? el('div', { class: 'd', text: t.description }) : null));
+          t.description ? el('div', { class: 'd', text: t.description }) : null)));
       }
     }
     // Reusable parts the system offers to templates
@@ -1401,17 +1774,17 @@
     if (S.files.some(f => f.path === base + 'watercolor.css')) {
       const snippet = '<!-- in <helmet> -->\n<link rel="stylesheet" href="../../watercolor.css">\n<!-- first child of the page -->\n<div class="wash" data-swatch="{{ swatch }}" data-height="{{ washHeight }}" data-fade="{{ washFade }}" data-show="{{ showWatercolor }}" aria-hidden="true"></div>';
       box.append(el('h3', { text: 'Components' }),
-        el('div', { class: 'sys-item', onclick: () => go(S.project, base + 'watercolor.css') },
+        asLink(el('div', { class: 'sys-item', onclick: () => go(S.project, base + 'watercolor.css') },
           el('div', { class: 'row' }, el('strong', { text: 'Watercolor wash' }), el('div', { class: 'spacer' }),
             el('button', { class: 'link', text: 'Copy code', title: 'Copy the two lines that add it to a template', onclick: e => { e.stopPropagation(); navigator.clipboard.writeText(snippet); toast('Copied. Paste into a template in the Code tab, or ask Claude in the chat to add a watercolor wash.'); } })),
-          el('div', { class: 'd', text: 'Partial or full-bleed watercolor with an eased fade to paper. Swatch, size, fade and on/off can be Tweaks.' })));
+          el('div', { class: 'd', text: 'Partial or full-bleed watercolor with an eased fade to paper. Swatch, size, fade and on/off can be Tweaks.' }))));
     }
     const groups = {};
     for (const c of m.cards) (groups[c.group || 'Cards'] = groups[c.group || 'Cards'] || []).push(c);
     for (const g of Object.keys(groups)) {
       box.append(el('h3', { text: g }));
-      for (const c of groups[g]) box.append(el('div', { class: 'sys-item', onclick: () => go(S.project, c.path) },
-        el('div', { class: 'row' }, el('span', { text: c.name || c.path }), el('div', { class: 'spacer' }), reviewChip(c.path)), c.subtitle ? el('div', { class: 'd', text: c.subtitle }) : null));
+      for (const c of groups[g]) box.append(asLink(el('div', { class: 'sys-item', onclick: () => go(S.project, c.path) },
+        el('div', { class: 'row' }, el('span', { text: c.name || c.path }), el('div', { class: 'spacer' }), reviewChip(c.path)), c.subtitle ? el('div', { class: 'd', text: c.subtitle }) : null)));
     }
   }
 
@@ -1419,7 +1792,7 @@
   S.thumbBust = Date.now();
   const thumbUrl = path => '/api/thumb?' + qs({ project: S.project, path, v: S.thumbBust });
   const PAGE_GLYPH = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="52" viewBox="0 0 40 52">'
-    + '<rect x="1" y="1" width="38" height="50" rx="3" fill="#ffffff" stroke="#00000022"/><rect x="7" y="9" width="3" height="9" fill="#e5b368"/>'
+    + '<rect x="1" y="1" width="38" height="50" rx="3" fill="#ffffff" stroke="#00000022"/><rect x="7" y="9" width="3" height="9" fill="#B8115B"/>'
     + '<rect x="13" y="10" width="19" height="3" rx="1.5" fill="#00000030"/><rect x="13" y="15" width="13" height="2" rx="1" fill="#00000020"/>'
     + '<rect x="7" y="25" width="26" height="2" rx="1" fill="#0000001a"/><rect x="7" y="30" width="26" height="2" rx="1" fill="#0000001a"/>'
     + '<rect x="7" y="35" width="18" height="2" rx="1" fill="#0000001a"/></svg>');
@@ -1514,7 +1887,7 @@
       if (left.length) out.push({ title: named.size ? rest[1] : rest[0], items: sort(left) });
       return out;
     };
-    if (!isDs) return bySection(pages, '', ['Designs', 'Other designs'], byTime);
+    if (!isDs) return bySection(pages, '', ['Pages', 'Other pages'], byTime);
     const tpl = new Set((S.manifest && S.manifest.templates || []).map(t => t.path));
     const templates = pages.filter(f => tpl.has(f.path));
     const cards = pages.filter(f => /^(preview|ui_kits|revamp|starters)\//.test(f.path));   // starters: a kind's starting file, with {base} left in
@@ -1541,7 +1914,7 @@
   async function ensureManifest() {
     if (!S.manifest) { try { S.manifest = await api('manifest?' + qs({ project: S.project })); } catch (e) { S.manifest = { cards: [], templates: [] }; } }
   }
-  // Project overview: every design as a thumbnail, like a Claude Design project page
+  // Project overview: every page as a proof on the table, with crop marks round its picture
   async function renderOverview() {
     const box = $('#overview');
     box.hidden = false; box.innerHTML = '';
@@ -1550,22 +1923,22 @@
     box.append(el('div', { class: 'ov-head' },
       el('h1', { text: proj ? proj.title : S.project }),
       el('div', { class: 'spacer' }),
-      el('button', { class: 'primary', text: '＋ New design', onclick: () => openPicker(S.project) })));
+      el('button', { class: 'primary', onclick: () => openPicker(S.project) }, ico('plus', 14), 'New page')));
     const groups = designGroups();
-    if (!groups.length) box.append(el('p', { class: 'muted', text: 'No designs yet. Start one with “＋ New design”.' }));
+    if (!groups.length) box.append(el('p', { class: 'muted', text: 'No pages yet. Start one with “New page”.' }));
     groups.forEach((g, gi) => {
       const grid = el('div', { class: 'ov-grid' });
       if (gi === 0) grid.append(el('button', { class: 'ov-card ov-new', onclick: () => openPicker(S.project) },
-        el('div', { class: 'ov-thumb ov-plus', text: '＋' }), el('div', { class: 'ov-name', text: 'New design' }),
+        el('div', { class: 'ov-thumb ov-plus' }, ico('plus', 28, { sw: 1.4 })), el('div', { class: 'ov-name', text: 'New page' }),
         el('div', { class: 'ov-meta', text: 'From a template, a blank page, or a description' })));
       for (const f of g.items) {
-        const more = el('span', { class: 'cmore', title: 'Section, rename, duplicate, delete', text: '⋯', onclick: e => { e.stopPropagation(); fileMenu(f.path, more); } });
+        const more = el('span', { class: 'cmore', role: 'button', title: 'Section, rename, duplicate, delete', 'aria-label': 'More', onclick: e => { e.stopPropagation(); fileMenu(f.path, more); } }, ico('more', 16));
         grid.append(el('button', { class: 'ov-card', title: f.path, onclick: () => go(S.project, f.path), oncontextmenu: e => { e.preventDefault(); fileMenu(f.path, e.currentTarget); } }, more,
           el('div', { class: 'ov-thumb', style: { backgroundImage: thumbCss(f.path) } }),
           el('div', { class: 'ov-name' }, el('span', { text: prettyName(f.path) }), reviewChip(f.path)),
           el('div', { class: 'ov-meta' }, designMeta(f, false))));
       }
-      const sec = el('section', { class: 'ov-sec' }, el('h3', { text: g.title + ' (' + g.items.length + ')' }), grid);
+      const sec = el('section', { class: 'ov-sec' }, el('h3', { text: g.title + ' · ' + g.items.length }), grid);
       if (g.collapsed) {
         grid.hidden = true;
         sec.querySelector('h3').append(' ', el('button', { class: 'link', text: 'show', onclick: e => { grid.hidden = !grid.hidden; e.target.textContent = grid.hidden ? 'show' : 'hide'; } }));
@@ -1578,28 +1951,32 @@
     const box = $('#pageList'); if (!box) return;
     await ensureManifest();
     const q = ($('#pageFilter').value || '').toLowerCase();
+    const was = document.activeElement && box.contains(document.activeElement) ? (document.activeElement.closest('[data-path]') || {}).dataset : null;   // the keyboard stays on the same row
     box.innerHTML = '';
-    box.append(el('button', { class: 'pl-new', text: '＋ New design', onclick: () => openPicker(S.project) }));
-    for (const g of designGroups()) {
+    box.append(el('button', { class: 'pl-new', onclick: () => openPicker(S.project) }, ico('plus', 14), 'New page'));
+    const groups = designGroups(), order = groups.flatMap(g => g.items.map(f => f.path));   // the numbers follow the list as it stands
+    for (const g of groups) {
       const items = g.items.filter(f => !q || prettyName(f.path).toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
       if (!items.length) continue;
       const list = el('div');
       for (const f of items) {
-        list.append(el('div', { class: 'pl-item' + (f.path === S.path ? ' cur' : ''), title: f.path, onclick: () => go(S.project, f.path) },
+        list.append(asLink(el('div', { class: 'pl-item' + (f.path === S.path ? ' cur' : ''), title: f.path, 'data-path': f.path, onclick: () => go(S.project, f.path) },
+          el('span', { class: 'pl-no', text: String(order.indexOf(f.path) + 1).padStart(2, '0') }),
           el('div', { class: 'pl-thumb', style: { backgroundImage: thumbCss(f.path) } }),
           el('div', { class: 'pl-text' }, el('div', { class: 'pl-name', text: prettyName(f.path) }),
             el('div', { class: 'pl-meta' }, reviewChip(f.path), ' ', designMeta(f, true))),
-          isHtml(f.path) ? el('button', { class: 'pl-open', title: 'Open ' + prettyName(f.path) + ' full size in its own window', 'aria-label': 'Open in its own window', text: '↗',
-            onclick: e => { e.stopPropagation(); openPageWindow(S.project, f.path); } }) : null));
+          isHtml(f.path) ? el('button', { class: 'pl-open', title: 'Open ' + prettyName(f.path) + ' full size in its own window', 'aria-label': 'Open in its own window',
+            onclick: e => { e.stopPropagation(); openPageWindow(S.project, f.path); } }, ico('external', 14)) : null), f.path === S.path));
       }
-      const head = el('h3', { text: g.title + ' (' + items.length + ')' });
+      const head = el('h3', { text: g.title + ' · ' + items.length });
       if (g.collapsed && !q) { list.hidden = true; head.append(' ', el('button', { class: 'link', text: 'show', onclick: e => { list.hidden = !list.hidden; e.target.textContent = list.hidden ? 'show' : 'hide'; } })); }
       box.append(head, list);
     }
+    if (was && was.path) { const again = [...box.querySelectorAll('.pl-item')].find(n => n.dataset.path === was.path); if (again) again.focus(); }
   }
   $('#pageFilter').addEventListener('input', renderPages);
 
-  // The New design picker (Claude Design's template picker)
+  // The New page picker: a dialog with the design system's templates, a blank page, or a description for Claude
   async function openPicker(project) {
     if (!S.projects.length) { try { S.projects = (await api('projects')).projects; } catch (e) { /* ignore */ } }
     // Archived projects are not offered (unless the open project is one); the default is the newest project in use.
@@ -1615,8 +1992,8 @@
     const search = el('input', { type: 'search', placeholder: 'Find a template' });
     const grid = el('div', { class: 'pk-grid' });
     const hint = el('p', { class: 'small muted' });
-    body.append(el('div', { class: 'row pk-top' }, el('span', { class: 'small', text: 'Put it in' }), where, el('div', { class: 'spacer' }), search), hint, grid);
-    modalOpen('New design', body);
+    body.append(el('div', { class: 'row pk-top' }, el('span', { class: 'small', text: 'Save in' }), where, el('div', { class: 'spacer' }), search), hint, grid);
+    modalOpen('New page', body);
     $('#modal .modal-box').classList.add('wide');
     let data = { templates: [] };
     const card = (thumbStyle, name, desc, chip, onclick, extra) => el('button', { class: 'ov-card pk-card' + (extra || ''), onclick },
@@ -1626,8 +2003,8 @@
       const q = search.value.toLowerCase();
       grid.innerHTML = '';
       grid.append(
-        card({}, 'Blank page', 'A Letter page with the brand basics: headline with its hook, watercolor, logo, © line.', null, () => askName(null, 'Untitled design'), ' pk-blank'),
-        card({}, 'Describe it to Claude', 'Say what you need ("a 4×6 card for the Sunday brunch") and Claude builds it as a new page.', null, () => describe(), ' pk-claude'));
+        card({}, 'Blank page', 'A Letter page with the basics: a headline, some text, a place for the logo and the © line.', null, () => askName(null, 'Untitled page'), ' pk-blank'),
+        card({}, 'Ask Claude to make it', 'Say what you need ("a flyer for the spring craft fair") and Claude builds it as a new page.', null, () => describe(), ' pk-claude'));
       const list = data.templates.filter(t => !q || (t.name + ' ' + t.description + ' ' + (t.section || '')).toLowerCase().includes(q));
       // The design system's sections ("Front desk", "Dining"…) head the templates, in name order; the rest last.
       const order = [...new Set(list.map(t => t.section || ''))].sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || a.localeCompare(b));
@@ -1642,7 +2019,7 @@
     }
     let loadTok = 0;
     async function load() {
-      const tok = ++loadTok, want = target;   // switching "Put it in" quickly: only the last choice's list shows
+      const tok = ++loadTok, want = target;   // switching "Save in" quickly: only the last choice's list shows
       grid.innerHTML = '<p class="muted">Loading templates…</p>';
       let got;
       try { got = await api('templates?' + qs({ project: want })); } catch (e) { got = { templates: [] }; }
@@ -1658,9 +2035,9 @@
     function describe() {
       modalClose();
       const open = () => {
-        S.ctx.page = false; openChat('Make a new design: ', { page: false, replace: true });
+        S.ctx.page = false; openChat('Make a new page: ', { page: false });
         const ta = $('#askText'); ta.setSelectionRange(ta.value.length, ta.value.length);
-        toast('Describe the piece; Claude makes it as a new page in this project.');
+        toast('Describe the page; Claude makes it as a new page in this project.');
       };
       if (S.project !== target) { go(target); setTimeout(open, 1200); } else open();
     }
@@ -1673,12 +2050,12 @@
           S.manifest = null;
           if (S.project === target) { await reloadTree(); }
           go(target, r.path);
-          toast('New design made: ' + r.path.split('/').pop());
+          toast('New page made: ' + r.path.split('/').pop());
         } catch (e) { toast(e.message, true); }
       } });
       input.addEventListener('keydown', e => { if (e.key === 'Enter') ok.click(); });
       body.innerHTML = '';
-      body.append(el('p', { text: t ? 'New design from the template “' + t.name + '”.' : 'New blank design.' }),
+      body.append(el('p', { text: t ? 'New page from the template “' + t.name + '”.' : 'New blank page.' }),
         el('div', { class: 'field' }, el('label', { text: 'Name' }), input),
         el('div', { class: 'row end' }, el('button', { text: 'Back', onclick: () => { body.innerHTML = ''; openPicker(target); } }), ok));
       setTimeout(() => { input.focus(); input.select(); }, 0);
@@ -1689,23 +2066,46 @@
   $('#homeNewDesignBtn').onclick = () => openPicker(null);
 
   // ------------------------------------------------------------ opening a file
-  function showNoFile() {
+  // No page open: the project's own screen, or (missing) a word that the file asked for is not there
+  function showNoFile(missing) {
+    if (S.markup) endMarkup();
     S.path = null; renderCrumbs(); renderTree(); renderPages();
     $('#frameWrap').hidden = true; $('#empty').hidden = true; $('#fileActions').hidden = true;
-    $('#canvasBar').hidden = true;
-    renderOverview();
+    $('#canvasBar').hidden = true; $('#tools').classList.add('idle');   // the tools work on a page: while none is open they are quiet (a tool chosen now is still the tool of the next page)
+    const marks = $('#sheetMarks'); if (marks) marks.hidden = true;
+    const sizer = $('#sizer'); if (sizer) { sizer.style.width = '1px'; sizer.style.height = '1px'; }   // no page: nothing to scroll to
+    if (missing) {
+      $('#overview').hidden = true;
+      $('#empty').hidden = false;
+      $('#empty').replaceChildren(el('div', { class: 'empty-note' }, el('strong', { text: 'This file is not here.' }),
+        el('p', { class: 'muted', text: missing.path + ' could not be read: ' + missing.message + '.' }),
+        el('button', { text: 'Back to the pages', onclick: () => go(S.project) })));
+    } else renderOverview();
     $('#pageSize').textContent = '';
     renderRight();
   }
+  function noView(path) {   // what stands where the page would be
+    if (S.markup) endMarkup();
+    S.ed = null; KB.kind = null; KB.deck = null; KB.anim = null; KB.editingNotes = false;
+    $('#kindBar').hidden = true; $('#frameWrap').hidden = true; $('#canvasBar').hidden = true; $('#tools').classList.add('idle');
+    const marks = $('#sheetMarks'); if (marks) marks.hidden = true;
+    const sizer = $('#sizer'); if (sizer) { sizer.style.width = '1px'; sizer.style.height = '1px'; }
+    const name = path.split('/').pop();
+    $('#empty').hidden = false;
+    $('#empty').replaceChildren(el('div', { class: 'empty-note' }, el('strong', { text: 'This file opens in its own program.' }),
+      el('p', { class: 'muted', text: name + ' is not a page or a picture, so it cannot be shown here. Save it, then open it from your Downloads folder.' }),
+      el('button', { text: 'Save the file', onclick: () => el('a', { href: pageUrl(S.project, path), download: name }).click() })));
+  }
   async function openFile(path) {
     if (S.editing) await commitTextEdit();
+    if (path !== S.path) { S.ed = null; if (S.kept) keptGone(); }   // (asked about before: see leaveAll)
     const tok = S.openTok = (S.openTok || 0) + 1;   // a later open wins over a slower earlier one
-    S.path = path; S.sel = null; S.rootName = null; S.propsMeta = null; S.preview = null; S.overrides = {};
+    S.path = path; S.sel = null; S.pendingSel = null; S.rootName = null; S.propsMeta = null; S.preview = null; S.overrides = {};
     S.editmodeAvailable = false; S.editmodeOpen = false; S.maxHeight = 0; S.source = null; S.codeDirty = false;
     S.mtime = null;   // the previous page's save time must not be compared with this page's
     clearCommentDraft();
     renderCrumbs(); renderTree(); renderPages();
-    $('#overview').hidden = true; $('#canvasBar').hidden = false;
+    $('#overview').hidden = true; $('#canvasBar').hidden = false; $('#tools').classList.remove('idle');
     $('#fileActions').hidden = !isHtml(path);
     $('#reviewSel').value = (S.reviews[path] || {}).status || '';
     try {
@@ -1718,43 +2118,68 @@
         if (tok !== S.openTok) return;
         S.mtime = m;
       }
-    } catch (e) { if (tok === S.openTok) toast(e.message, true); return; }
+    } catch (e) {
+      if (tok === S.openTok) { toast(e.message, true); showNoFile({ path, message: e.message }); }   // a file that is not there: said where the page would be, not the page that was open before
+      return;
+    }
+    if (!isText(path) && !SHOWN_RE.test(path)) { noView(path); renderRight(); return; }
     $('#empty').hidden = true; $('#frameWrap').hidden = false;
     loadFrame();
     if (!isHtml(path) && isText(path)) setRightTab('code');
     renderRight();
   }
+  // Another page in the frame. (Not by the frame's own address: each would be a step for the browser's Back button, which then went back
+  // and forth between the last two pages.)
+  const show = url => frame.contentWindow.location.replace(url);
+  // the project and the page that are in the frame now
+  function inFrame() {
+    try {
+      const at = frame.contentWindow.location, m = at.origin === location.origin && at.pathname.match(/^\/p\/([^/]+)\/(.+)$/);
+      return m ? { project: decodeURIComponent(m[1]), path: m[2].split('/').map(decodeURIComponent).join('/') } : null;
+    } catch (e) { return null; /* another site */ }
+  }
   function loadFrame() {
     S.attachedDoc = null;
+    keepEd();
     const url = pageUrl(S.project, S.path) + (isHtml(S.path) ? '?studio=1' + (S.deckList ? '&layout=list' : '') + '&t=' + Date.now() : '?t=' + Date.now());
-    $('#kindBar').hidden = true;
-    KB.deck = null; KB.anim = null; KB.editingNotes = false;
+    KB.deck = null; KB.anim = null;
+    if (!notesDirty()) { KB.editingNotes = false; $('#kindBar').hidden = true; }   // (words that are not saved outlive a page that is read again, and somebody may be typing them)
     S.pageErrors = []; $('#pageErrors').hidden = true;
     if (S.previewing) { S.previewing = null; const vb = $('#versionBar'); if (vb) vb.hidden = true; }
     S.ed = null;   // the page's elements are about to be replaced (KB and S.ed are set up before route() opens a page)
     if (S.markup) endMarkup();
     frame.style.width = (isHtml(S.path) ? 1200 : 1000) + 'px';
     frame.style.height = '800px';
-    frame.src = url;
+    show(url);
   }
   frame.addEventListener('load', () => {
     if (!S.path) return;
     // A link followed inside the page (Interact mode) opened another file: make the studio follow it,
     // or a text edit or save would land in the page that was open before.
-    try {
-      const loc = frame.contentWindow.location;
-      const m = loc.origin === location.origin && loc.pathname.match(/^\/p\/([^/]+)\/(.+)$/);
-      if (m) {
-        const project = decodeURIComponent(m[1]), path = m[2].split('/').map(decodeURIComponent).join('/');
-        if (project !== S.project || path !== S.path) { go(project, path); return; }
-      }
-    } catch (e) { /* another site: nothing to follow */ }
-    if (isHtml(S.path)) attachFrame();
+    const on = inFrame();
+    if (on && (on.project !== S.project || on.path !== S.path)) {
+      if (asking) return;   // Back moved the frame too: the address says already where to go, once the question is answered
+      history.replaceState(null, '', '#/p/' + encodeURIComponent(on.project) + '/' + encPath(on.path));   // (the link was the step already)
+      route();
+      return;
+    }
+    if (isHtml(S.path)) {
+      const doc = frame.contentDocument;
+      if (S.ed && S.ed.el.ownerDocument !== doc) { keepEd(); S.ed = null; }   // Back or Forward read it again by themselves
+      attachFrame();
+      if (S.sel && S.sel.ownerDocument !== doc) S.sel = null;   // it went with the page that was here before
+      restorePendingSel();   // (a page that Claude Design's runtime draws has its parts later: __dc_booted)
+      S.text = null;
+      if (!S.previewing) { readText(doc); awaitKept(doc); }
+      if (!S.sel) { renderInspect(); if (!S.kept) renderEdit(); renderAskTarget(); }   // no buttons that work on something that is gone. (What was being changed comes back in a moment)
+    }
     sizeFrame(true);
     setTimeout(() => sizeFrame(true), 600);
     setTimeout(() => sizeFrame(false), 1800);
   });
-  $('#reloadBtn').onclick = () => S.path && reloadFrame();
+  $('#reloadBtn').onclick = async () => { if (S.path && await notesLeave()) reloadFrame(); };
+  // The page was saved a moment ago: it is read again, unless another one is open by then
+  function reloadSoon(project, path) { setTimeout(() => { if (S.project === project && S.path === path && !S.previewing) reloadFrame(); }, 200); }
 
   function reloadFrame() {
     if (S.sel) S.pendingSel = selKey(S.sel);
@@ -1766,7 +2191,7 @@
   function sizeFrame(reset) {
     const doc = frame.contentDocument;
     if (!doc || !doc.documentElement) return;
-    const pv = S.preview || metaPreview();   // a component's $preview, or a plain page's <meta name="studio-preview">
+    const pv = S.preview || metaPreview();   // what the page runtime told, or what the file says
     const w = S.device || (pv && pv.width) || (isHtml(S.path) ? 1200 : 1000);
     frame.style.width = w + 'px';
     if (reset) { frame.style.height = ((!S.device && pv && pv.height) || 600) + 'px'; S.maxHeight = 0; S.grows = 0; }
@@ -1812,20 +2237,39 @@
       box.title = long.map(x => 'Page ' + x[0] + ' is ' + x[1] + ' px past 11 in, so it would print on more than one sheet.').join(' ');
     }
   }
+  // The page lies on the table like a printer's proof: the sheet, crop marks round it, and a line in mono above it that
+  // says what it is (the slide, or the file) and when it was saved. The marks and the line are the studio's, outside the page.
+  const MARK = 14, CAP = 22, GAP = 16;   // px: the marks' distance from the sheet, the line's height, the room round the marks
   function applyZoom() {
     const stage = $('#stage');
     const w = parseFloat(frame.style.width) || 1000, h = parseFloat(frame.style.height) || 800;
-    let s = S.zoom === 'fit' ? Math.min(1, (stage.clientWidth - 48) / w, S.onePage ? (stage.clientHeight - 48) / h : 1) : S.zoom;
+    const padX = 2 * (MARK + GAP), padY = 2 * (MARK + GAP) + CAP;
+    let s = S.zoom === 'fit' ? Math.min(1, (stage.clientWidth - padX) / w, S.onePage ? (stage.clientHeight - padY) / h : 1) : S.zoom;
     s = Math.max(0.1, Math.min(4, s || 1));
     S.scale = s;
     const wrap = $('#frameWrap');
     wrap.style.transform = 'scale(' + s + ')';
-    wrap.style.left = Math.max(24, (stage.clientWidth - w * s) / 2) + 'px';
-    wrap.style.top = '24px';
+    const left = Math.max(MARK + GAP, (stage.clientWidth - w * s) / 2), top = GAP + MARK + CAP;
+    wrap.style.left = left + 'px';
+    wrap.style.top = top + 'px';
     let sizer = $('#sizer');
     if (!sizer) { sizer = el('div', { id: 'sizer', style: { position: 'absolute', left: 0, top: 0, width: '1px', height: '1px', pointerEvents: 'none' } }); stage.append(sizer); }
-    sizer.style.width = (w * s + 48) + 'px'; sizer.style.height = (h * s + 48) + 'px';
+    sizer.style.width = (left + w * s + MARK + GAP) + 'px'; sizer.style.height = (top + h * s + MARK + GAP) + 'px';
+    drawSheetMarks(left, top, w * s, h * s);
     $('#zoomLabel').textContent = Math.round(s * 100) + '%';
+  }
+  function drawSheetMarks(left, top, w, h) {
+    let m = $('#sheetMarks');
+    if (!m) { m = el('div', { id: 'sheetMarks', class: 'crop-marks', 'aria-hidden': 'true' }, el('span', { class: 'edge' }), el('span', { class: 'cap-l' }), el('span', { class: 'cap-r' })); $('#stage').append(m); }
+    m.hidden = $('#frameWrap').hidden;
+    if (m.hidden) return;
+    Object.assign(m.style, { left: (left - MARK) + 'px', top: (top - MARK - CAP) + 'px', width: (w + 2 * MARK) + 'px', height: (h + 2 * MARK + CAP) + 'px' });
+    const deck = KB.kind === 'deck' && KB.deck && KB.deck.total && !S.deckList ? KB.deck : null;
+    const t = Number(S.mtime) / 1e6;
+    m.children[1].textContent = deck ? 'Slide ' + (deck.index + 1) + ' of ' + deck.total + (deck.label ? ' · ' + deck.label : '') : S.path ? S.path.split('/').pop() : '';
+    const on = new Date(t), today = new Date();   // of another day, the day: a time alone reads as today's
+    m.children[2].textContent = !(t > 0 && isHtml(S.path)) ? '' : 'Saved ' + (on.toDateString() === today.toDateString() ? on.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : on.toLocaleDateString([], { month: 'short', day: 'numeric', year: on.getFullYear() === today.getFullYear() ? undefined : 'numeric' }));
   }
   window.addEventListener('resize', () => applyZoom());
   $$('#zoomBar button').forEach(b => b.onclick = () => zoom(b.dataset.zoom));
@@ -1844,16 +2288,23 @@
   const LAYER_CSS = `
 #__studio_layer{position:absolute;left:0;top:0;width:0;height:0;z-index:2147483646;pointer-events:none}
 #__studio_layer .sb{position:absolute;pointer-events:none;box-sizing:border-box}
-#__studio_layer .hov{outline:1.5px solid rgba(47,111,214,.75);background:rgba(47,111,214,.05)}
-#__studio_layer .sel{outline:2px solid #2f6fd6}
-#__studio_layer .lbl{position:absolute;transform:translateY(-100%);background:#2f6fd6;color:#fff;font:11px/1.6 Segoe UI,sans-serif;padding:0 5px;border-radius:3px 3px 0 0;white-space:nowrap}
-#__studio_layer .pin{position:absolute;width:22px;height:22px;margin:-22px 0 0 -2px;border-radius:11px 11px 11px 2px;background:#e5a52b;color:#fff;font:600 11px/22px Segoe UI,sans-serif;text-align:center;pointer-events:auto;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.25)}
-#__studio_layer .pin.res{background:#9a9a96}
+#__studio_layer .hov{outline-offset:1px}
+#__studio_layer .sel{outline-offset:3px}
+#__studio_layer .lbl{position:absolute;left:-2px;top:-5px;transform:translateY(-100%);font:600 11px/1.5 "Cascadia Mono",Consolas,monospace;padding:1px 7px;white-space:nowrap}
+#__studio_layer .pin{position:absolute;width:22px;height:22px;margin:-22px 0 0 -2px;border-radius:2px 2px 2px 0;font:600 11px/22px "Cascadia Mono",Consolas,monospace;text-align:center;pointer-events:auto;cursor:pointer}
 html.__studio_pick, html.__studio_pick *{cursor:crosshair!important}
 html.__studio_text *{cursor:text!important}
-[contenteditable]{outline:2px dashed #e5a52b!important;outline-offset:2px}
-@media print{#__studio_layer{display:none!important}}`;
+@media print{#__studio_layer{display:none!important}}`;   // (the colors of these marks are themeCss())
 
+  // The keyboard in the page (Tab brought it there): a ring round the sheet, since the page's own parts draw their own and the
+  // frame itself shows nothing. A click in the page needs no ring. (The browser does not say that an iframe has the focus
+  // in a way a style can use, so it is a class.)
+  let tabbed = false;
+  const sheetRing = on => $('#frameWrap').classList.toggle('keys', on);
+  document.addEventListener('keydown', e => { if (e.key === 'Tab') tabbed = true; }, true);
+  document.addEventListener('mousedown', () => { tabbed = false; sheetRing(false); }, true);
+  window.addEventListener('blur', () => setTimeout(() => sheetRing(tabbed && document.activeElement === frame), 0));
+  window.addEventListener('focus', () => sheetRing(false));
   function attachFrame() {
     let doc, win;
     try { doc = frame.contentDocument; win = frame.contentWindow; } catch (e) { return; }
@@ -1861,6 +2312,8 @@ html.__studio_text *{cursor:text!important}
     S.attachedDoc = doc;
     const st = doc.createElement('style'); st.setAttribute('data-studio', ''); st.textContent = LAYER_CSS;
     (doc.head || doc.documentElement).append(st);
+    const th = doc.createElement('style'); th.setAttribute('data-studio', ''); th.setAttribute('data-studio-theme', ''); th.textContent = themeCss();
+    (doc.head || doc.documentElement).append(th);
     const layer = doc.createElement('div'); layer.id = '__studio_layer';
     layer.innerHTML = '<div class="sb hov" hidden></div><div class="sb sel" hidden><div class="lbl"></div></div><div class="pins"></div>';
     doc.documentElement.append(layer);
@@ -1872,6 +2325,8 @@ html.__studio_text *{cursor:text!important}
       boxTo(layer.querySelector('.hov'), e.target);
     }, true);
     doc.addEventListener('mouseleave', hideHover, true);
+    doc.addEventListener('contextmenu', fitSlideMenu);
+    doc.addEventListener('mousedown', () => { tabbed = false; sheetRing(false); }, true);
     const swallow = e => {
       if (!picking() || inLayer(e.target)) return;
       if (S.editing && S.editing.el.contains(e.target)) return;
@@ -1900,10 +2355,32 @@ html.__studio_text *{cursor:text!important}
       if (S.mode === 'interact' && t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       onKey(e);
     }, true);
-    let raf = 0;
-    const refresh = () => { if (raf) return; raf = win.requestAnimationFrame(() => { raf = 0; refreshBoxes(); sizeFrame(false); }); };
+    let raf = 0, since = 0, times = 0;
+    const redrawn = () => {   // a script has drawn the part anew that is selected, or that is being changed (the link around it)
+      const ed = S.ed, gone = e => !!e && e.ownerDocument === doc && !e.isConnected, old = ed && gone(ed.el) ? ed.el : null;
+      if ((!old && !gone(S.sel)) || !S.text || S.text.doc !== doc) return;
+      const now = (e, seat, place) => (seat ? partNow(place || placeOf(e, seat), doc) : null), be = e => { S.sel = e; seats.set(e, seatOf(e)); };
+      if (gone(S.sel) && S.sel !== old) {
+        const n = now(S.sel, seats.get(S.sel)) || (old ? null : ed && ed.el);
+        if (n) be(n); else if (!old) { S.sel = null; renderInspect(); renderEdit(); renderAskTarget(); }
+        if (!old) return;
+      }
+      if (Date.now() - since > 2000) { since = Date.now(); times = 0; }
+      const t = ++times > 20 && edDirty() ? null : now(old, ed.seat, ed.place && ed.place.src !== null ? ed.place : null);   // (one that does so because of the change would never end)
+      if (t) {   // the same change on the new one. The Edit tab stays as it is: somebody may be typing in it
+        if (S.sel === old || gone(S.sel)) be(t);
+        Object.assign(ed, { el: t, orig: t.getAttribute('style'), origAttrs: {}, place: null, seat: seatOf(t) });
+        Object.entries(ed.changes).forEach(([p, v]) => { if (v === null) t.style.removeProperty(p); else t.style.setProperty(p, v); });
+        Object.entries(ed.attrs).forEach(([a, v]) => { ed.origAttrs[a] = t.getAttribute(a); if (v === null) t.removeAttribute(a); else t.setAttribute(a, v); });
+        return;
+      }
+      keepEd(); S.ed = null; S.sel = null;
+      if (S.kept && t === null) keptGone(); else if (S.kept) awaitKept(doc);
+      if (!S.kept) { renderInspect(); renderEdit(); renderAskTarget(); }
+    };
+    const refresh = () => { if (raf) return; raf = win.requestAnimationFrame(() => { raf = 0; redrawn(); refreshBoxes(); sizeFrame(false); }); };
     // Changes the studio makes to its own outline layer must not count as page changes (that would loop).
-    const pageChanged = records => records.some(r => !layer.contains(r.target) && r.target !== layer && !(r.target.nodeType === 1 && r.target.hasAttribute('data-studio')));
+    const pageChanged = records => !win.__studioQuiet && records.some(r => !layer.contains(r.target) && r.target !== layer && !(r.target.nodeType === 1 && r.target.hasAttribute('data-studio')));   // (nor what printing does)
     try { new win.MutationObserver(records => { if (pageChanged(records)) refresh(); }).observe(doc.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (e) { /* ignore */ }
     win.addEventListener('resize', () => win.requestAnimationFrame(refreshBoxes));
     applyModeClass();
@@ -1935,6 +2412,7 @@ html.__studio_text *{cursor:text!important}
     if (S.mode === 'interact') hideHover();
   }
   function setMode(m) {
+    if (m === 'markup' && !(S.path && isHtml(S.path))) { toast('Open a page to mark it up.'); return; }   // (the button would stay on, and draw nothing)
     if (S.previewing && m !== 'interact') { toast('This is an earlier version, read only. Go back to the current version to edit.'); m = 'interact'; }
     if (S.editing && m !== 'text') commitTextEdit();
     if (m === 'markup') startMarkup(); else if (S.markup) endMarkup(true);
@@ -1992,21 +2470,170 @@ html.__studio_text *{cursor:text!important}
     if (k.tpl != null) { const m = doc.querySelectorAll('[data-dc-tpl="' + k.tpl + '"]'); if (m.length === 1 && m[0].tagName === k.tag) return m[0]; }
     return null;
   }
+  // A comment's element: where it was, if the words there are still the same; or else the one place that has its words now.
+  function findNote(c, seen) {   // seen: a Map that is kept while one after the other is looked for
+    const t = findByKey(c.key), doc = frame.contentDocument, same = e => norm(e.innerText || '').slice(0, 160) === c.elText;
+    if (!doc || !c.elText || !c.tag || c.twins || (t && same(t))) return t;
+    // first by the bare letters: what a part looks like, line by line, takes the browser long to say
+    const bare = s => s.toUpperCase().normalize('NFD').replace(/[\s\u0300-\u036f]+/g, ''), want = bare(c.elText);   // (in capitals a ß is SS)
+    let all = seen && seen.get(c.tag);
+    if (!all) { all = [...doc.getElementsByTagName(c.tag)].map(e => [e, bare(e.textContent || '')]); if (seen) seen.set(c.tag, all); }
+    const now = all.filter(([e, s]) => s.includes(want) && same(e));
+    return now.length === 1 ? now[0][0] : t;
+  }
+  // ---- a part of the page, after the file was changed
+  // What belongs to a part (a change that is not applied, speaker notes) has to find it again in a page that was read again, and must not land
+  // on another. What a part looks like, or its number, doesn't tell which it is: the next one was taken for it. Its place in the text of the
+  // file does. S.text is { doc, src }: the page on the screen, and the version of the file it was made of. (S.source can be a newer one, or an older
+  // one while edits in the code are not saved.)
+  async function readText(doc) {
+    const { project, path } = S, tag = doc.querySelector('script[data-studio-injected]'), saved = tag && tag.dataset.saved;
+    let cur = null;
+    try { cur = await api('file?' + qs({ project, path })); } catch (e) { /* the file is gone, or the studio */ }
+    if (!cur || String(cur.mtime) !== saved || frame.contentDocument !== doc || S.project !== project || S.path !== path) return;   // (another version by now: the page is read again in a moment)
+    S.text = { doc, src: cur.content };
+    restorePendingSel();
+    if (!KB.editingNotes) return;
+    if (KB.notesPlace) KB.notesOf = notesAt(cur.content);
+    slidePlace();
+    renderKindBar();
+  }
+  // Where what stands from s to e in one version of the file begins in another, or -1 if that can't be told. A change in one place leaves all
+  // that is before it and behind it as it was, so that is certain. After changes in several places it has to stand between the same words.
+  function follow(was, now, s, e) {
+    const note = /<!-- made-by:[^]*?-->\s*/, m = note.exec(was), m2 = note.exec(now);   // the line that says who changed the page last is no change of the page
+    if (m && s >= m.index) { s -= m[0].length; e -= m[0].length; }
+    const at = m || m2 ? place(was.replace(note, ''), now.replace(note, ''), s, e) : place(was, now, s, e);
+    return at >= 0 && m2 && at >= m2.index ? at + m2[0].length : at;
+  }
+  function place(was, now, s, e) {
+    if (was === now) return s;
+    const open = openTagEnd(was, s), close = was.lastIndexOf('<', e - 1), name = s + /^<[^\s>/]*/.exec(was.slice(s, s + 99))[0].length, own = was.slice(s, e);
+    const more = now.length - was.length, most = Math.min(was.length, now.length);
+    let head = 0, foot = 0;
+    while (head < most && was[head] === now[head]) head++;
+    while (foot < most && was[was.length - 1 - foot] === now[now.length - 1 - foot]) foot++;
+    // between the same two words as before, on both sides or, if it has words of its own that are nowhere else, on one
+    const between = () => {
+      const ix = indexSource(was), texts = ix.textIdx.map(i => ix.toks[i]), once = (src, part) => { const at = src.indexOf(part); return at >= 0 && at === src.lastIndexOf(part) ? at : -1; };
+      const before = texts.filter(t => t.e <= s).slice(-2), a = before.length ? before[0].s : 0, end = from => { const l = texts.filter(t => t.s >= from).slice(0, 2); return l.length ? l[l.length - 1].e : was.length; };
+      const spans = [[a, end(open)]], letters = texts.filter(t => t.s >= s && t.e <= e).map(t => was.slice(t.s, t.e)).join('').replace(/\s/g, '').length, found = new Set();
+      if (letters >= 8 && once(was, own) >= 0 && once(now, own) >= 0) spans.push([a, e], [s, end(e)]);
+      for (const [x, z] of spans) {
+        const part = was.slice(x, z), at = z - x < 50000 && once(was, part) >= 0 ? once(now, part) : -1;
+        if (at >= 0) found.add(at + s - x);
+      }
+      return found.size === 1 ? [...found][0] : -1;
+    };
+    // Before the change or behind it: there it is certain. Unless one just like it came or went with the change: then its neighbors have to tell
+    const first = e <= head, last = s >= was.length - foot;
+    if (first || last) {
+      const at = first ? s : s + more, from = Math.min(head, most - foot), rest = Math.min(foot, most - head);
+      const gone = was.slice(from, was.length - rest).split(own).length - 1 - (s >= from && e <= was.length - rest ? 1 : 0), came = now.slice(from, now.length - rest).split(own).length - 1 - (at >= from && at + e - s <= now.length - rest ? 1 : 0);
+      return (first && last && more) || gone > 0 || came > 0 ? (between() === at ? at : -1) : at;
+    }
+    // Inside of it, or in its own tag: it still ends where it did. (The same change can often be seen in two ways: both are looked at.)
+    const same = [[head, was.length - Math.min(foot, most - head)], [Math.min(head, most - foot), was.length - foot]];   // the same up to the one, and from the other on
+    const endOf = () => { const ix = indexSource(now), k = ix.toks.findIndex(t => t.t === 'start' && t.s === s); return k >= 0 && ix.end[k] >= 0 ? ix.toks[ix.end[k]].e : -1; };
+    for (const [a, z] of same) if (((open <= a && close >= z) || (name < a && open >= z)) && endOf() === e + more) return s;
+    return between();   // changed in several places
+  }
+  const partsOf = (doc, tag) => [...doc.getElementsByTagName(tag)].filter(e => !e.closest('#__studio_layer'));
+  const seatOf = el => { const parts = partsOf(el.ownerDocument, el.tagName); return { kind: el.tagName, words: norm(el.textContent || ''), nth: parts.indexOf(el), of: parts.length }; };
+  const seats = new WeakMap();   // of the parts that were selected
+  function placeOf(el, seat = seatOf(el)) {   // seat: which one it was on the page, while it was there
+    const src = S.text && S.text.doc === el.ownerDocument ? S.text.src : null, loc = src !== null ? edLocate(src, el) : null;
+    return { src, ...seat, s: loc ? loc.s : -1, e: loc ? loc.e : -1 };
+  }
+  // That part in the page as it is now. null: it can't be told which it is; undefined: it is not there yet
+  function partNow(was, doc) {
+    const now = S.text.src, parts = partsOf(doc, was.kind), same = e => !!e && norm(e.textContent || '') === was.words, nth = parts.length === was.of && same(parts[was.nth]) ? parts[was.nth] : undefined;
+    if (was.src === null) return null;
+    if (was.s < 0) return was.src === now ? nth : null;   // a script makes it: known only in a page that is the same
+    const at = follow(was.src, now, was.s, was.e);
+    if (at < 0) return null;
+    const ix = indexSource(now), tag = was.kind.toLowerCase(), k = ix.toks.filter((t, i) => t.t === 'start' && t.name === tag && ix.end[i] >= 0).findIndex(t => t.s === at);
+    const is = e => { const loc = e && edLocate(now, e); return !!loc && loc.s === at; };
+    if (is(parts[k]) && !parts[k].hasAttribute('data-dc-tpl')) return parts[k];
+    const alike = parts.filter(same), here = (alike.length ? alike : parts.slice(0, 300)).filter(is);
+    return here.length < 2 ? here[0] : here.includes(nth) ? nth : null;   // (a template draws several of it)
+  }
+  function edPlace() { if (S.ed && (!S.ed.place || S.ed.place.src === null)) S.ed.place = placeOf(S.ed.el, S.ed.el.isConnected ? seatOf(S.ed.el) : S.ed.seat); }
+  // The field of the Edit tab that has the keyboard. It has it again after the page was read again, with what was typed there
+  function typing() {
+    const all = $$('#pane-edit input, #pane-edit textarea'), f = document.activeElement, nth = all.indexOf(f);
+    return nth < 0 || /^(range|color|checkbox)$/.test(f.type) ? null : { nth, of: all.length, value: f.value, from: f.selectionStart, to: f.selectionEnd, more: S.fieldWas !== f.value };
+  }
+  $('#pane-edit').addEventListener('focusin', e => { S.fieldWas = e.target.value; });
+  function goOnTyping(t) {
+    const all = $$('#pane-edit input, #pane-edit textarea'), f = all[t.nth], was = S.fieldWas;
+    if (!f || all.length !== t.of) return;
+    f.focus();
+    f.value = ''; f.value = t.value;   // (that brings the cursor to its end: a number has no other place for it)
+    if (t.from != null) f.setSelectionRange(t.from, t.to);
+    f.dispatchEvent(new Event('input'));
+    S.fieldWas = t.more ? was : t.value;
+  }
+  // A change that is not applied outlives a page that is read again: Reload, Undo, a change on disk, all slides or one
+  function keepEd() {
+    const field = S.ed && typing();
+    if (!edDirty() && !(field && field.more)) return;
+    edPlace();
+    S.kept = { project: S.project, path: S.path, place: S.ed.place, changes: S.ed.changes, attrs: S.ed.attrs, field };
+  }
+  function keptGone() {
+    const k = S.kept;
+    S.kept = null; S.pendingSel = null;
+    const list = Object.entries({ ...k.changes, ...k.attrs }).map(([p, v]) => p + ' ' + (v === null ? 'removed' : v));
+    if (k.field && k.field.more && !list.some(x => x.includes(k.field.value))) list.push(k.field.value);
+    toast('The page was changed there meanwhile, so what you had not applied could not be put back: ' + list.join(', '), true, 12000);
+    if (!S.sel) renderEdit();
+  }
+  function awaitKept(doc) {   // a script may draw it a moment later
+    const k = S.kept, tries = [...doc.scripts].some(s => !s.hasAttribute('data-studio-injected')) ? [400, 1200, 3000, 8000] : [400, 1500];
+    if (k) tries.forEach((ms, i) => setTimeout(() => {
+      if (S.kept !== k || frame.contentDocument !== doc || S.previewing) return;
+      restorePendingSel();
+      if (S.kept === k && i === tries.length - 1) keptGone();
+    }, ms));
+  }
+  async function keptBack() { for (let i = 0; i < 100 && S.kept && !S.previewing; i++) await new Promise(r => setTimeout(r, 100)); }   // the page is being read again
   function restorePendingSel() {
-    if (!S.pendingSel) return;
-    const n = findByKey(S.pendingSel);
+    const k = S.kept && !S.previewing && S.kept.project === S.project && S.kept.path === S.path ? S.kept : null, doc = frame.contentDocument;
+    const n = !k && S.pendingSel && findByKey(S.pendingSel);
     if (n) { S.pendingSel = null; select(n, true); }
+    if (!k || !S.text || S.text.doc !== doc) return;   // (readText comes back to it)
+    const t = k.place ? partNow(k.place, doc) : null;
+    if (t === null) return keptGone();
+    if (!t) return;
+    const field = typing() || k.field;   // (what was typed meanwhile too)
+    S.kept = null; S.pendingSel = null; S.ed = null; S.sel = t; edBegin(t);
+    Object.entries(k.changes).forEach(([p, v]) => edSet(p, v));
+    Object.entries(k.attrs).forEach(([a, v]) => edAttr(a, v));
+    select(t, true); renderEdit();
+    if (field && S.rightTab === 'edit') goOnTyping(field);
   }
   function select(n, quiet) {
     if (!n || n.id === '__studio_layer') return;
-    if (S.ed && S.ed.el !== n && edDirty()) { edLeave().then(() => select(n, quiet)); return; }   // unsaved Edit changes first
-    S.sel = n; S.ctx.sel = true; refreshBoxes(); renderInspect(); renderAskTarget();
+    if (S.kept || (S.ed && S.ed.el !== n && edDirty())) {   // unsaved Edit changes first
+      const was = placeOf(n), project = S.project, path = S.path;
+      (S.kept ? keptBack().then(() => true) : edLeave()).then(async ok => {
+        if (!ok) return;
+        for (let i = 0; i < 30 && !(S.text && S.text.doc === frame.contentDocument); i++) await new Promise(r => setTimeout(r, 100));
+        if (S.project !== project || S.path !== path) return;
+        const t = n.isConnected && n.ownerDocument === frame.contentDocument ? n : S.text && partNow(was, S.text.doc);   // (the page may have been read again meanwhile)
+        if (t) select(t, quiet); else renderEdit();
+      });
+      return;
+    }
+    if (S.pendingSel) S.pendingSel = selKey(n);   // the page is read again in a moment, as after Apply: this one stays selected then, not the one before
+    S.sel = n; seats.set(n, seatOf(n)); S.ctx.sel = true; refreshBoxes(); renderInspect(); renderAskTarget();
     if (!quiet && S.rightTab !== 'ask' && S.rightTab !== 'inspect' && S.rightTab !== 'edit') setRightTab('inspect');
     if (S.rightTab === 'edit') renderEdit();
   }
   function clearSel() {
-    if (edDirty()) { edLeave().then(() => clearSel()); return; }
-    S.sel = null; S.ed = null; refreshBoxes(); renderInspect(); renderAskTarget(); if (S.rightTab === 'edit') renderEdit();
+    if (S.kept || edDirty()) { edLeave().then(ok => { if (ok) clearSel(); }); return; }
+    S.sel = null; S.ed = null; S.pendingSel = null; refreshBoxes(); renderInspect(); renderAskTarget(); if (S.rightTab === 'edit') renderEdit();
   }
 
   // ------------------------------------------------------------ source mapping
@@ -2186,7 +2813,8 @@ html.__studio_text *{cursor:text!important}
     const n = textHost(t);
     const before = textNodesOf(n).map(x => x.data);
     if (!before.length) { select(n); toast('That element has no text to edit. Select it and ask Claude instead.'); return; }
-    S.editing = { el: n, before };
+    if (n.namespaceURI !== 'http://www.w3.org/1999/xhtml') { select(n); toast('The words in a drawing can\'t be typed over here. Change them in the Code tab, or ask Claude.'); return; }   // (no browser edits SVG)
+    S.editing = { el: n, before, project: S.project, path: S.path };
     n.setAttribute('contenteditable', 'plaintext-only');
     if (n.contentEditable !== 'plaintext-only') n.setAttribute('contenteditable', 'true');
     n.focus();
@@ -2195,7 +2823,7 @@ html.__studio_text *{cursor:text!important}
       const r = doc.caretRangeFromPoint && ev ? doc.caretRangeFromPoint(ev.clientX, ev.clientY) : null;
       if (r) { const sel = win.getSelection(); sel.removeAllRanges(); sel.addRange(r); }
     } catch (e) { /* ignore */ }
-    S.sel = n; refreshBoxes(); renderInspect(); renderAskTarget();
+    S.sel = n; seats.set(n, seatOf(n)); refreshBoxes(); renderInspect(); renderAskTarget();
     const onKeyEdit = e => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitTextEdit(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancelTextEdit(); }
@@ -2214,7 +2842,7 @@ html.__studio_text *{cursor:text!important}
   }
   async function commitTextEdit() {
     const ed = S.editing; if (!ed) return;
-    const project = S.project, path = S.path;   // the page the text was typed on, even if another opens meanwhile
+    const project = ed.project, path = ed.path;   // the page the text was typed on, even if another opens meanwhile
     S.editing = null; ed.off && ed.off();
     ed.el.removeAttribute('contenteditable');
     const after = textNodesOf(ed.el).map(x => x.data);
@@ -2240,7 +2868,7 @@ html.__studio_text *{cursor:text!important}
       S.mtime = String(r.mtime); S.source = out;
       renderCode(); if (S.rightTab === 'history') renderHistory();
       S.pendingSel = selKey(ed.el);
-      setTimeout(reloadFrame, 250);
+      reloadSoon(project, path);
     } catch (e) {
       why = e.message;
       if (S.project !== project || S.path !== path) { toast('Your text edit on ' + path.split('/').pop() + ' was not saved: ' + why, true); return; }
@@ -2263,7 +2891,8 @@ html.__studio_text *{cursor:text!important}
       const instr = 'Change the text of the selected element from "' + was + '" to "' + norm(after.join(' ')) + '".';
       S.sel = ed.el;
       openChat(instr);
-      toast('Could not change this text directly (' + why + '). The change is ready to send to Claude in the Ask tab.', true);
+      if (nodes.length !== ed.before.length) reloadFrame();   // pieces of it are gone or new: the page is shown as it is in the file
+      toast('Could not change this text directly (' + why + '). The change is ready to send to Claude in the Chat tab.', true);
     }
   }
 
@@ -2273,8 +2902,9 @@ html.__studio_text *{cursor:text!important}
     const fr = frame.getBoundingClientRect(), cv = $('#canvas').getBoundingClientRect();
     const r = t.getBoundingClientRect();
     const win = frame.contentWindow;
+    const words = e => norm(e.innerText || '').slice(0, 160), mine = words(t);
     S.draft = {
-      key: selKey(t), tag: t.tagName.toLowerCase(), elText: norm(t.innerText || '').slice(0, 160),
+      key: selKey(t), tag: t.tagName.toLowerCase(), elText: mine, twins: [...t.ownerDocument.getElementsByTagName(t.tagName)].filter(e => e !== t && words(e) === mine).length,
       fx: r.width ? (ev.clientX - r.left) / r.width : 0, fy: r.height ? (ev.clientY - r.top) / r.height : 0,
       x: ev.clientX + win.scrollX, y: ev.clientY + win.scrollY
     };
@@ -2299,7 +2929,7 @@ html.__studio_text *{cursor:text!important}
     await saveComments();
     renderPins(); renderComments(); setRightTab('comments');
   };
-  let commentSaves = 0;
+  let commentSaves = 0, commentsGo = Promise.resolve();   // one after the other: two at once could arrive the other way round, and Resolve, then Reopen was only Resolve
   const sentParts = new Map();   // a comment's id: the parts of it that went out since the last answer that counted
   // The comments as the server has them now. One that is here already stays the same object: buttons on the page hold on to it.
   function gotComments(list) {
@@ -2320,11 +2950,15 @@ html.__studio_text *{cursor:text!important}
       if (!old || Object.keys(part).length) { put.push({ ...part, id: c.id }); Object.keys(part).forEach(k => on.add(k)); sentParts.set(c.id, on); }
     }
     const gone = [...was.keys()].filter(id => !S.comments.some(c => c.id === id));
+    const before = commentsGo;
+    let done;
+    commentsGo = new Promise(r => { done = r; });
     try {
+      await before;
       const r = await api('comments/change', { project, put, gone });
       if (S.project === project && nth === commentSaves) gotComments(r.comments);   // when another save has begun since, its answer counts
       return true;
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { toast(e.message, true); } finally { done(); }
   }
   function renderPins() {
     const l = layerOf(); if (!l) return;
@@ -2335,7 +2969,7 @@ html.__studio_text *{cursor:text!important}
       pin.textContent = String(i + 1);
       pin.title = c.text;
       pin.dataset.id = c.id;
-      pin.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setRightTab('comments'); const card = $('#cm-' + c.id); if (card) { card.scrollIntoView({ block: 'nearest' }); card.style.outline = '2px solid #e5a52b'; setTimeout(() => { card.style.outline = ''; }, 1200); } });
+      pin.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setRightTab('comments'); const card = $('#cm-' + c.id); if (card) { card.scrollIntoView({ block: 'nearest' }); card.style.outline = '2px solid ' + themeColor('--ui-mark'); setTimeout(() => { card.style.outline = ''; }, 1200); } });
       box.append(pin);
     });
     positionPins();
@@ -2343,10 +2977,10 @@ html.__studio_text *{cursor:text!important}
   function positionPins() {
     const l = layerOf(); if (!l) return;
     const win = frame.contentWindow;
-    const list = curComments();
+    const list = curComments(), seen = new Map();
     l.querySelectorAll('.pin').forEach(pin => {
       const c = list.find(x => x.id === pin.dataset.id); if (!c) return;
-      const t = findByKey(c.key);
+      const t = findNote(c, seen);
       let x = c.x, y = c.y;
       if (t) { const r = t.getBoundingClientRect(); x = r.left + win.scrollX + c.fx * r.width; y = r.top + win.scrollY + c.fy * r.height; }
       pin.style.left = x + 'px'; pin.style.top = y + 'px';
@@ -2356,13 +2990,12 @@ html.__studio_text *{cursor:text!important}
   // ------------------------------------------------------------ right panel
   const MORE_TABS = { inspect: 'Inspect', history: 'History', code: 'Code', check: 'Check' };
   $$('#rightTabs [data-tab]').forEach(b => b.onclick = () => { $('#moreTabMenu').hidden = true; setRightTab(b.dataset.tab); });
-  $('#moreTabBtn').onclick = e => { e.stopPropagation(); $('#moreTabMenu').hidden = !$('#moreTabMenu').hidden; };
-  document.addEventListener('click', () => { $('#moreTabMenu').hidden = true; });
+  shownMenu($('#moreTabBtn'), $('#moreTabMenu'));
   function setRightTab(tab) {
     S.rightTab = tab;
     $$('#rightTabs > [data-tab]').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
     $('#moreTabBtn').classList.toggle('on', tab in MORE_TABS);
-    $('#moreTabBtn').textContent = (MORE_TABS[tab] || 'More') + ' ▾';
+    $('#moreTabBtn').replaceChildren(MORE_TABS[tab] || 'More', ico('down', 12));
     $$('#right > .pane').forEach(p => { p.hidden = p.id !== 'pane-' + tab; });
     renderRightTab(tab);
   }
@@ -2387,6 +3020,7 @@ html.__studio_text *{cursor:text!important}
       pane.innerHTML = '';
       S.chatId = localStorage.getItem(chatKey()) || null;
       const ta = el('textarea', { id: 'askText', rows: 3, placeholder: 'Message ' + engineWho() + '… Ask a question, describe a change, or ask for a new page. Drop files here to attach them.' });
+      ta.value = (DRAFTS[S.project] || {}).text || '';
       ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); sendAsk(); } });
       // a screenshot pasted into the message is attached like a dropped file
       ta.addEventListener('paste', async e => {
@@ -2404,12 +3038,12 @@ html.__studio_text *{cursor:text!important}
       const sketch = () => openSketch(async file => { await attachFiles([file]); openChat('Build this from my sketch (attached): ', { replace: false }); });
       const plus = el('button', { class: 'ic-btn bordered', title: 'Add to the message: files, a screenshot or a sketch', 'aria-label': 'Add to the message', onclick: () => {
         $$('.menu.floating').forEach(m => m.remove());
-        const r = plus.getBoundingClientRect();
-        const m = el('div', { class: 'menu floating', style: { position: 'fixed', left: r.left + 'px', bottom: (window.innerHeight - r.top + 6) + 'px', top: 'auto', minWidth: '230px' } },
+        const m = el('div', { class: 'menu floating', style: { position: 'fixed', minWidth: '230px' } },
           el('button', { onclick: () => { m.remove(); fileIn.click(); } }, ico('clip'), ' Attach files…'),
           el('button', { onclick: () => { m.remove(); sketch(); } }, ico('sketch'), ' Sketch a layout…'),
           el('div', { class: 'menu-note', text: 'Or paste a screenshot (Ctrl+V), or drop files on the chat.' }));
         document.body.append(m);
+        placeMenu(m, plus, { up: true, gap: 6 });
         setTimeout(() => document.addEventListener('mousedown', function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('mousedown', off); } }), 0);
       } }, ico('plus'));
       pane.append(
@@ -2417,7 +3051,7 @@ html.__studio_text *{cursor:text!important}
           el('span', { class: 'chat-sel-wrap', title: 'Chats in this project' }, ico('history', 14),
             el('select', { id: 'chatSel', 'aria-label': 'Chat history', onchange: e => { S.chatId = e.target.value || null; saveChatId(); renderChatLog(); } })),
           el('button', { class: 'ic-btn', title: 'New chat', 'aria-label': 'New chat', onclick: newChat }, ico('compose')),
-          el('button', { class: 'ic-btn', title: 'Instructions: standing guidance for Claude in this project, sent with every message', 'aria-label': 'Instructions', onclick: editInstructions }, ico('notes'))),
+          el('button', { class: 'ic-btn', title: 'Rules for this project: standing guidance for Claude, sent with every message', 'aria-label': 'Project rules', onclick: editInstructions }, ico('notes'))),
         el('div', { id: 'askEngine', class: 'chat-engine' }),
         el('div', { id: 'chatLog', class: 'chat-log' }),
         el('div', { class: 'composer' },
@@ -2441,7 +3075,7 @@ html.__studio_text *{cursor:text!important}
     eng.hidden = !(S.engine && S.engine.chosen === 'queue');
     if (S.engine && S.engine.chosen === 'queue') {
       eng.append(el('span', { class: 'eng-dot' }),
-        el('span', { class: 'eng-txt', title: 'Messages wait until Claude in the desktop app answers them. Say there: "Apply the Design Studio requests." Or sign in Claude Code to have Claude answer here directly.', text: 'Request queue' }),
+        el('span', { class: 'eng-txt', title: 'Messages wait until Claude in the desktop app answers them. Say there: "Apply the Design Studio requests." Or sign in to Claude Code to have Claude answer here directly.', text: 'Request queue' }),
         el('button', { class: 'link', text: 'Copy prompt', title: 'Copy "Apply the Design Studio requests." to say to Claude in the desktop app', onclick: () => { navigator.clipboard.writeText('Apply the Design Studio requests.'); toast('Copied: say it to Claude in the desktop app'); } }),
         el('button', { class: 'link', text: 'Change', onclick: () => { const b = el('div'); renderEngineCard(b); modalOpen('How Claude answers', b); } }));
     }
@@ -2454,12 +3088,12 @@ html.__studio_text *{cursor:text!important}
     try { text = (await api('instructions?' + qs({ project: S.project }))).text || ''; } catch (e) { toast(e.message, true); return; }
     const ta = el('textarea', { rows: 10, style: { width: '100%' }, placeholder: 'For example: Write for guests, warm and short. Every price needs a date. Use the 2026 rates sheet in uploads/. Ask before adding a new page.' });
     ta.value = text;
-    modalOpen('Instructions for Claude in this project', el('div', {},
-      el('p', { class: 'small muted', text: 'Claude reads these with every message in this project, on top of the design system\'s rules. Keep them short and lasting; one-off requests go in the chat.' }),
+    modalOpen('Project rules', el('div', {},
+      el('p', { class: 'small muted', text: 'Claude reads these rules with every message in this project, on top of the design system\'s rules. Keep them short and lasting; one-off requests go in the chat.' }),
       ta,
       el('div', { class: 'row end', style: { marginTop: '8px' } }, el('button', { text: 'Cancel', onclick: modalClose }),
         el('button', { class: 'primary', text: 'Save', onclick: async () => {
-          try { await api('instructions', { project: S.project, text: ta.value }); modalClose(); toast(ta.value.trim() ? 'Instructions saved' : 'Instructions cleared'); } catch (e) { toast(e.message, true); }
+          try { await api('instructions', { project: S.project, text: ta.value }); modalClose(); toast(ta.value.trim() ? 'Project rules saved' : 'Project rules cleared'); } catch (e) { toast(e.message, true); }
         } }))));
     setTimeout(() => ta.focus(), 0);
   }
@@ -2478,15 +3112,22 @@ html.__studio_text *{cursor:text!important}
     const card = el('div', { class: 'q-card' + (done ? ' done' : '') });
     if (q.intro) card.append(el('div', { class: 'q-intro', text: q.intro }));
     const answers = {};
+    // what is picked so far is kept here too, not only in the form: the chat is drawn again now and then, and a new form must
+    // start where the old one was (an answer that was picked and then lost is sent as "you decide")
+    const mine = ((S.qState = S.qState || {})[r.id] = (S.qState || {})[r.id] || {});
     q.questions.slice(0, 6).forEach((it, qi) => {
       const id = it.id || 'q' + qi, opts = Array.isArray(it.options) ? it.options.slice(0, 8) : [];
       const box = el('div', { class: 'q-item' }, el('div', { class: 'q-text', text: it.text || it.question || '' }));
-      const chosen = new Set();
-      const other = it.other === false ? null : el('input', { type: 'text', placeholder: opts.length ? 'Other…' : 'Your answer', disabled: !!done });
+      const saved = mine[id] = mine[id] || { chosen: [], other: '' };
+      const chosen = new Set(saved.chosen.filter(o => opts.includes(o)));
+      const keep = () => { saved.chosen = [...chosen]; };
+      const other = it.other === false ? null : el('input', { type: 'text', placeholder: opts.length ? 'Other…' : 'Your answer', disabled: !!done, value: saved.other });
+      if (other) other.addEventListener('input', () => { saved.other = other.value; });
       const chips = el('div', { class: 'chips' }, opts.map(o => {
-        const c = el('button', { class: 'chip', text: String(o) + (o === it.default ? ' (suggested)' : ''), disabled: !!done, onclick: () => {
+        const c = el('button', { class: 'chip' + (chosen.has(o) ? ' on' : ''), text: String(o) + (o === it.default ? ' (suggested)' : ''), disabled: !!done, onclick: () => {
           if (!it.multi) { chosen.clear(); [...chips.children].forEach(x => x.classList.remove('on')); }
           if (chosen.has(o)) { chosen.delete(o); c.classList.remove('on'); } else { chosen.add(o); c.classList.add('on'); }
+          keep();
         } });
         return c;
       }));
@@ -2502,9 +3143,8 @@ html.__studio_text *{cursor:text!important}
     if (done) { card.append(el('div', { class: 'small muted', text: 'Answered.' })); return card; }
     const send = defaults => {
       const lines = Object.values(answers).map(f => { const x = f(); return '- ' + x.q + ' ' + (x.a && !defaults ? x.a : (x.def ? x.def + ' (your suggestion)' : 'you decide')); });
-      localStorage.setItem(answeredKey(r), '1');
-      openChat((defaults ? 'Decide for me and go ahead. ' : '') + 'Answers to your questions:\n' + lines.join('\n'), { page: !!r.path });
-      sendAsk();
+      localStorage.setItem(answeredKey(r), '1'); delete S.qState[r.id];
+      sendNow((defaults ? 'Decide for me and go ahead. ' : '') + 'Answers to your questions:\n' + lines.join('\n'), { page: !!r.path });
     };
     card.append(el('div', { class: 'row end' },
       el('button', { text: 'Decide for me', title: 'Take the suggested answer for each and go ahead', onclick: () => send(true) }),
@@ -2512,7 +3152,7 @@ html.__studio_text *{cursor:text!important}
     return card;
   }
   function nextChips(list) {
-    return el('div', { class: 'next-chips' }, list.map(t => el('button', { class: 'chip', text: t, title: 'Send this to Claude', onclick: () => { openChat(t, { replace: true }); sendAsk(); } })));
+    return el('div', { class: 'next-chips' }, list.map(t => el('button', { class: 'chip', text: t, title: 'Send this to Claude', onclick: () => sendNow(t) })));
   }
   // feedback on a reply: good or not, why; the latest ratings go with later messages as lessons
   const FEEDBACK = {
@@ -2523,6 +3163,7 @@ html.__studio_text *{cursor:text!important}
     const f = (S.feedback || {})[r.id];
     const row = el('div', { class: 'fb-row' });
     const open = rating => {
+      const f = (S.feedback || {})[r.id];   // read now: the row can be older than what was saved last
       const chosen = new Set(f && f.rating === rating ? f.reasons : []);
       const note = el('input', { type: 'text', placeholder: rating === 'good' ? 'What to keep doing (optional)' : 'What to do instead (optional)', value: f && f.rating === rating ? f.note || '' : '' });
       const chips = el('div', { class: 'chips' }, FEEDBACK[rating].map(([k, label]) => {
@@ -2614,11 +3255,11 @@ html.__studio_text *{cursor:text!important}
     const nOpen = page ? curComments().filter(c => !c.resolved).length : 0;
     if (page && S.ctx.page && nOpen) box.append(chip(nOpen + ' open comment' + (nOpen === 1 ? '' : 's'), 'The page\'s open comments go with the message', S.ctx.comments, () => { S.ctx.comments = !S.ctx.comments; renderChatContext(); }));
     S.attach.forEach((p, i) => box.append(el('span', { class: 'chip ctx file', title: p },
-      el('span', { text: '📎 ' + p.split('/').pop() }), el('button', { class: 'x', text: '×', title: 'Remove from this message (the file stays in uploads)', onclick: () => { S.attach.splice(i, 1); renderChatContext(); } }))));
+      el('span', { class: 'chip-text' }, ico('clip', 12), el('span', { class: 'chip-name', text: p.split('/').pop() })), el('button', { class: 'x', text: '×', title: 'Remove from this message (the file stays in uploads)', 'aria-label': 'Remove ' + p.split('/').pop() + ' from this message', onclick: () => { S.attach.splice(i, 1); renderChatContext(); } }))));
   }
   function selectionPayload(n) {
     if (!n) return null;
-    const loc = locate(S.source || '', n, null);
+    const loc = edLocate(S.source || '', n);
     const clone = n.cloneNode(true);
     clone.removeAttribute && clone.removeAttribute('contenteditable');
     return {
@@ -2635,9 +3276,26 @@ html.__studio_text *{cursor:text!important}
     if (opts.page !== false) S.ctx.page = true;
     S.ctx.sel = true;
     renderChatContext();
-    const ta = $('#askText');
-    if (text != null && (!ta.value || opts.replace !== false)) ta.value = text;
+    // A button's words go into the box. Is something typed there already, they come after it; with replace: false they stay out.
+    const ta = $('#askText'), typed = ta.value.trim();
+    if (text != null && !typed) ta.value = text;
+    else if (text != null && opts.replace !== false && !typed.includes(text.trim())) ta.value = typed + '\n\n' + text;
     ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+  // A message that a button sends by itself. What is typed in the box, and the files added to it, are for a message of the person's own:
+  // they are put aside, and back again.
+  async function sendNow(text, opts) {
+    setRightTab('ask');   // (made here, if this project's chat was not looked at yet)
+    const project = S.project, ta = $('#askText'), typed = ta.value, files = S.attach;
+    ta.value = ''; S.attach = (opts || {}).attach || [];
+    openChat(text, opts);
+    await sendAsk();
+    if (!typed.trim() && !files.length) return;
+    if (S.project !== project) { DRAFTS[project] = { text: typed, files }; return; }   // another project is open by now
+    const box = $('#askText'), more = box.value.trim();   // something when the message did not go out (the reason was said), or was typed since
+    box.value = more ? (typed.trim() + '\n\n' + more).trim() : typed;
+    S.attach = files.concat(S.attach); renderChatContext();
   }
   async function sendAsk() {
     const ta = $('#askText');
@@ -2663,7 +3321,11 @@ html.__studio_text *{cursor:text!important}
   }
   async function refreshRequests() {
     if (!S.project) return;
-    try { S.requests = (await api('requests?' + qs({ project: S.project }))).requests || []; } catch (e) { return; }
+    const project = S.project;
+    let list;
+    try { list = (await api('requests?' + qs({ project }))).requests || []; } catch (e) { return; }
+    if (S.project !== project) return;   // the person went to another project (or home) while the list was on its way: it is not theirs now
+    S.requests = list;
     if (S.feedbackFor !== S.project) { S.feedbackFor = S.project; try { S.feedback = (await api('feedback?' + qs({ project: S.project }))).feedback || {}; } catch (e) { S.feedback = {}; } }
     for (const r of S.requests) {
       if (r.status === 'pending' && r.engine !== 'queue') {
@@ -2680,8 +3342,9 @@ html.__studio_text *{cursor:text!important}
   }
   function renderRequests() { renderChatLog(); }
   const IMG_RE = /\.(png|jpe?g|webp|gif|svg|avif)$/i;
-  // What Claude did, as one line above its reply ("Reading ×4, Editing, Checking the picture"), with the full log
-  // folded under it; the same words as the server's steps_of (studio_ai.py)
+  // What Claude did, as one line above its reply ("Read ×4 · Edited · Checked the picture"), with the full log
+  // folded under it. STEP_WORDS are the same words as the server's steps_of (studio_ai.py): a reply keeps them in its
+  // file. STEP_DONE is only how they read once the reply is finished.
   const STEP_WORDS = { Read: 'Reading', Edit: 'Editing', MultiEdit: 'Editing', Write: 'Writing', Bash: 'Running', PowerShell: 'Running',
     Glob: 'Listing files', LS: 'Listing files', Grep: 'Searching files', WebSearch: 'Searching the web', WebFetch: 'Reading the web', TodoWrite: 'Planning',
     RenderPage: 'Checking the picture', BrandCheck: 'Checking the brand', AskOwner: 'Asking you' };
@@ -2694,26 +3357,60 @@ html.__studio_text *{cursor:text!important}
     }
     return out.slice(0, 12);
   }
-  const stepsText = steps => steps.map(s => s.what + (s.n > 1 ? ' ×' + s.n : '')).join(', ');
+  const STEP_DONE = { Reading: 'Read', Editing: 'Edited', Writing: 'Wrote', Running: 'Ran', 'Listing files': 'Listed files', 'Searching files': 'Searched files',
+    'Searching the web': 'Searched the web', 'Reading the web': 'Read the web', Planning: 'Planned', 'Checking the picture': 'Checked the picture',
+    'Checking the brand': 'Checked the brand', 'Asking you': 'Asked you' };
+  const stepsText = (steps, done) => steps.map(s => ((done && STEP_DONE[s.what]) || s.what) + (s.n > 1 ? ' ×' + s.n : '')).join(' · ');
   function stepsDetails(log, live, steps, id) {
     const d = el('details', { class: 'steps' + (live ? ' live' : '') },
-      el('summary', {}, ico('chevron', 11), el('span', { text: live ? 'Details' : (stepsText(steps || []) || 'What Claude did') })),
+      el('summary', {}, ico('chevron', 11), el('span', { text: live ? 'Details' : (stepsText(steps || [], true) || 'What Claude did') })),
       el('div', { class: 'steps-log', text: (log || []).slice(live ? -14 : -60).join('\n') || 'No details were kept for this reply.' }));
     S.openSteps = S.openSteps || new Set();   // the chat redraws while Claude works: keep what the owner opened
     d.open = S.openSteps.has(id);
     d.addEventListener('toggle', () => { if (d.open) S.openSteps.add(id); else S.openSteps.delete(id); });
     return d;
   }
+  // Puts a freshly built chat (out) in place of the one shown (box), touching only the messages that differ. The chat is built
+  // again every few seconds, and every half second while Claude works; a message that has not changed is kept as it is, so
+  // a pick in a form, a selection of text, the keyboard's place and a press on Stop are not lost. A reply that is still
+  // working keeps its Stop button and changes only its line of words. Returns whether anything was changed.
+  function reconcileChat(box, out) {
+    const keyOf = n => n.getAttribute('data-k') || '';
+    const olds = [...box.children], news = [...out.children];
+    let changed = false, i = 0;
+    for (; i < news.length; i++) {
+      const o = olds[i], n = news[i];
+      if (!o || keyOf(o) !== keyOf(n)) break;
+      if (o.outerHTML === n.outerHTML) continue;
+      changed = true;
+      if (!patchWorking(o, n)) o.replaceWith(n);
+    }
+    if (i < news.length || olds.length > news.length) {
+      changed = true;
+      olds.slice(i).forEach(x => x.remove());
+      box.append(...news.slice(i));
+    }
+    return changed;
+  }
+  function patchWorking(o, n) {
+    if (!o.querySelector('.working .stop-btn') || !n.querySelector('.working .stop-btn')) return false;
+    const ot = o.querySelector('.working-txt'), nt = n.querySelector('.working-txt');
+    if (ot && nt) ot.textContent = nt.textContent;
+    const od = o.querySelector('.steps'), nd = n.querySelector('.steps');
+    if (od && nd) { if (od.outerHTML !== nd.outerHTML) od.replaceWith(nd); } else if (od) od.remove(); else if (nd) o.append(nd);
+    return true;
+  }
   function renderChatLog() {
     const box = $('#chatLog'); if (!box) return;
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    box.innerHTML = '';
+    const out = el('div');   // the chat is built apart and put in only where it differs from what is shown (see reconcileChat)
     const list = S.requests.filter(r => r.chat && r.chat === S.chatId).sort((a, b) => a.created - b.created);
     if (!list.length) {
-      box.append(el('div', { class: 'chat-empty' },
-        el('p', { text: 'Ask Claude anything about this project, or for any change.' }),
+      out.append(el('div', { class: 'chat-empty', 'data-k': 'empty' },
+        el('p', { text: 'Ask about this project, or ask for a change.' }),
         el('p', { class: 'small muted', text: 'Examples: "Make the headline bolder." · "Add a Spanish version of this sign as a new page." · "Use the attached photo in the hero." · "Which templates still miss the copyright line?"' }),
         el('p', { class: 'small muted', text: 'Select an element first (V) to aim a change at it.' })));
+      reconcileChat(box, out);
       return;
     }
     for (const r of list) {
@@ -2725,12 +3422,12 @@ html.__studio_text *{cursor:text!important}
       for (const a of r.attachments || []) {
         files.append(IMG_RE.test(a)
           ? el('a', { href: pageUrl(S.project, a), target: '_blank', title: a }, el('img', { src: pageUrl(S.project, a), loading: 'lazy' }))
-          : el('a', { href: pageUrl(S.project, a), target: '_blank', class: 'chip', text: '📎 ' + a.split('/').pop() }));
+          : el('a', { href: pageUrl(S.project, a), target: '_blank', class: 'chip' }, ico('clip', 12), a.split('/').pop()));
       }
-      box.append(el('div', { class: 'msg owner', title: new Date(r.created * 1000).toLocaleString() }, el('div', { class: 'bubble', text: r.instruction }),
+      out.append(el('div', { class: 'msg owner', 'data-k': r.id + ':owner', title: new Date(r.created * 1000).toLocaleString() }, el('div', { class: 'bubble', text: r.instruction }),
         meta.childNodes.length ? meta : null, files.childNodes.length ? files : null));
       const running = r.job && r.job.state === 'running';
-      const reply = el('div', { class: 'msg claude' });
+      const reply = el('div', { class: 'msg claude', 'data-k': r.id + ':reply' });
       if (r.status === 'pending' && r.engine === 'queue') {
         reply.append(el('div', { class: 'working' }, el('span', { class: 'spin' }), el('span', { text: 'Waiting for Claude in the desktop app' }),
           el('button', { class: 'link', text: 'Copy prompt', title: 'Say "Apply the Design Studio requests." to Claude in the desktop app', onclick: () => { navigator.clipboard.writeText('Apply the Design Studio requests.'); toast('Copied: say it to Claude in the desktop app'); } }),
@@ -2748,7 +3445,7 @@ html.__studio_text *{cursor:text!important}
           } }, ico('stop', 11), 'Stop')));
         if (log.length) reply.append(stepsDetails(log, true, null, r.id + ':live'));
       } else if (r.status === 'cancelled') {
-        reply.append(el('div', { class: 'note', text: 'Cancelled.' }));
+        reply.append(el('div', { class: 'note', text: 'Canceled.' }));
       } else {
         const pr = parseReply(r.result);
         const stoppedByOwner = r.status === 'error' && /^Stopped by the owner/.test(r.result || '');
@@ -2767,8 +3464,8 @@ html.__studio_text *{cursor:text!important}
         for (const c of ch.slice(0, 12)) {
           const name = c.path.split('/').pop();
           const tip = c.path + (c.kind === 'changed' ? (c.kept === false ? ': no earlier version kept' : ': its earlier version is in History') : c.kind === 'deleted' && c.kept ? ': in the project\'s .studio/trash folder' : '');
-          foot.append(c.kind === 'deleted' ? el('span', { class: 'fchip del', title: tip }, ico('file', 12), VERB[c.kind] + ' ' + name)
-            : el('button', { class: 'fchip' + (c.kept === false ? ' warn' : ''), title: 'Open ' + tip, onclick: () => go(S.project, c.path) }, ico('file', 12), (VERB[c.kind] || 'Changed') + ' ' + name));
+          foot.append(c.kind === 'deleted' ? el('span', { class: 'fchip del', title: tip }, ico('file', 12), el('span', { text: VERB[c.kind] + ' ' + name }))
+            : el('button', { class: 'fchip' + (c.kept === false ? ' warn' : ''), title: 'Open ' + tip, onclick: () => go(S.project, c.path) }, ico('file', 12), el('span', { text: (VERB[c.kind] || 'Changed') + ' ' + name })));
         }
         if (ch.length > 12) foot.append(el('span', { class: 'fchip', text: '+' + (ch.length - 12) + ' more', title: ch.slice(12).map(c => c.path).join('\n') }));
         const pics = el('div', { class: 'pics', hidden: true });
@@ -2788,17 +3485,19 @@ html.__studio_text *{cursor:text!important}
         reply.append(pics);
         // Comments this message carried: one click marks them resolved
         const sent = (r.status === 'done' && r.path) ? r.comments || [] : [];   // one from before v0.1.3 has no id: its words say which it was, without the replies under them (sendAsk)
-        const stillOpen = S.comments.filter(c => c.file === r.path && !c.resolved && sent.some(m => m.id ? m.id === c.id : m.text.split('\n  Reply: ')[0] === c.text));
+        const openFor = () => S.comments.filter(c => c.file === r.path && !c.resolved && sent.some(m => m.id ? m.id === c.id : m.text.split('\n  Reply: ')[0] === c.text));
+        const stillOpen = openFor();
         if (stillOpen.length) {
           reply.append(el('button', { class: 'link small', text: 'Mark the ' + stillOpen.length + ' comment' + (stillOpen.length === 1 ? '' : 's') + ' it addressed as resolved', onclick: async () => {
-            stillOpen.forEach(c => { c.resolved = true; });
+            openFor().forEach(c => { c.resolved = true; });
             if (await saveComments()) toast('Comments resolved');
             renderPins(); renderChatLog();
           } }));
         }
       }
-      box.append(reply);
+      out.append(reply);
     }
+    if (!reconcileChat(box, out)) return;   // nothing changed: nothing is touched, so a pressed button, a pick, a selection and the scroll stay
     // Stay at the end while the reply's pictures load (they arrive after this and would push new messages out of view);
     // scrolling up by hand lets go.
     const stick = nearBottom || !box.dataset.scrolled || box.dataset.toEnd === '1';
@@ -2811,14 +3510,20 @@ html.__studio_text *{cursor:text!important}
     }
     box.querySelectorAll('img').forEach(img => { if (!img.complete) img.addEventListener('load', () => { if (box._stick) box.scrollTop = box.scrollHeight; }, { once: true }); });
   }
-  async function setReq(id, status) { try { await api('requests/update', { project: S.project, id, status }); refreshRequests(); } catch (e) { toast(e.message, true); } }
+  async function setReq(id, status) {
+    if (status === 'done') S.reqSeen[id] = 'done';   // by the person's own button: that is no reply of Claude's
+    try { await api('requests/update', { project: S.project, id, status }); if (status === 'done') toast('Marked done'); refreshRequests(); } catch (e) { toast(e.message, true); }
+  }
 
   // ---- Tweaks
+  function allProps() {   // a component's props as its file has them, with the size it says it is shown at ($preview)
+    const m = /<script\b[^>]*\bdata-dc-script\b[^>]*?\bdata-props=(["'])([\s\S]*?)\1/i.exec(S.source || '');
+    try { return m ? JSON.parse(decode(m[2])) : null; } catch (e) { return null; }
+  }
   function sourceProps() {
-    if (!S.source) return null;
-    const m = /<script\b[^>]*\bdata-dc-script\b[^>]*?\bdata-props=(["'])([\s\S]*?)\1/i.exec(S.source);
-    if (!m) return null;
-    try { const all = JSON.parse(decode(m[2])); delete all.$preview; return all; } catch (e) { return null; }
+    const all = allProps();
+    if (all) delete all.$preview;
+    return all;
   }
   function sourceEditmode() {
     if (!S.source) return undefined;
@@ -2867,7 +3572,7 @@ html.__studio_text *{cursor:text!important}
           if (typeof v === 'boolean') input = el('input', { type: 'checkbox', checked: v, onchange: e => { vals[k] = e.target.checked; } });
           else if (typeof v === 'number') input = el('input', { type: 'number', value: v, step: 'any', oninput: e => { vals[k] = parseFloat(e.target.value); } });
           else if (typeof v === 'string') input = /^#[0-9a-f]{3,8}$/i.test(v)
-            ? el('div', { class: 'row' }, el('input', { type: 'color', value: v.length === 4 ? '#' + v[1] + v[1] + v[2] + v[2] + v[3] + v[3] : v.slice(0, 7), oninput: e => { vals[k] = e.target.value; } }), el('span', { class: 'small', text: v }))
+            ? el('div', { class: 'row' }, el('input', { type: 'color', value: v.length === 4 ? '#' + v[1] + v[1] + v[2] + v[2] + v[3] + v[3] : v.slice(0, 7), oninput: e => { vals[k] = e.target.value; e.target.nextSibling.textContent = e.target.value; } }), el('span', { class: 'small', text: v }))
             : el('input', { type: 'text', value: v, oninput: e => { vals[k] = e.target.value; } });
           else input = el('input', { type: 'text', value: JSON.stringify(v), oninput: e => { try { vals[k] = JSON.parse(e.target.value); } catch (er) { /* keep */ } } });
           pane.append(el('div', { class: 'field' }, el('label', { text: k }), input));
@@ -2903,7 +3608,7 @@ html.__studio_text *{cursor:text!important}
     }
     if (ed === 'enum' && Array.isArray(m.options)) {
       const opts = m.options.map(o => (o && typeof o === 'object' ? { v: o.value, t: String(o.label || o.value) } : { v: o, t: String(o) }));
-      if (opts.length <= 3 && opts.every(o => o.t.length <= 12)) {   // a few short choices: side by side, as Claude Design's Tweaks
+      if (opts.length <= 3 && opts.every(o => o.t.length <= 12)) {   // a few short choices: side by side
         return row(null, el('div', { class: 'seg tw-seg' }, opts.map(o => el('button', { class: o.v === cur ? 'on' : '', text: o.t, onclick: () => set(o.v) }))));
       }
       const s = el('select', { onchange: e => set(opts[e.target.selectedIndex].v) }, opts.map(o => el('option', { text: o.t })));
@@ -2921,7 +3626,7 @@ html.__studio_text *{cursor:text!important}
     if (ed === 'color') {
       const hex = el('span', { class: 'tw-val', text: String(cur || '').toUpperCase() });
       const inp = el('input', { type: 'color', value: cur, oninput: e => { live(e.target.value); chip.firstChild.style.background = e.target.value; hex.textContent = e.target.value.toUpperCase(); } });
-      const chip = el('label', { class: 'ed-chip', title: 'Choose a colour' }, el('span', { style: { background: cur } }), inp);
+      const chip = el('label', { class: 'ed-chip', title: 'Choose a color' }, el('span', { style: { background: cur } }), inp);
       return row(el('span', { class: 'tw-colr' }, hex, chip));
     }
     if (typeof cur === 'string' || ed === 'text' || ed === 'string') {
@@ -2960,11 +3665,12 @@ html.__studio_text *{cursor:text!important}
     if (!n || !n.isConnected) { pane.append(el('p', { class: 'muted', text: 'Choose Select (V) and click anything on the page.' })); return; }
     const chain = [];
     for (let p = n; p && p.nodeType === 1 && p.tagName !== 'BODY' && p.tagName !== 'HTML' && chain.length < 7; p = p.parentElement) chain.unshift(p);
-    pane.append(el('div', { class: 'crumb-chips' }, chain.map(p => el('button', { class: p === n ? 'on' : '', text: describe(p), onclick: () => select(p) }))));
+    const here = (up = 0) => { let e = n.isConnected || !S.sel ? n : S.sel; while (up-- > 0 && e.parentElement) e = e.parentElement; return e; };   // (a script may have drawn it anew)
+    pane.append(el('div', { class: 'crumb-chips' }, chain.map((p, i) => el('button', { class: p === n ? 'on' : '', text: describe(p), onclick: () => select(here(chain.length - 1 - i)) }))));
     const cs = frame.contentWindow.getComputedStyle(n);
     const r = n.getBoundingClientRect();
     const fam = (cs.fontFamily || '').split(',')[0].replace(/["']/g, '');
-    const loc = locate(S.source || '', n, null);
+    const loc = edLocate(S.source || '', n);
     const kv = el('div', { class: 'kv' });
     const add = (k, v) => kv.append(el('div', { text: k }), v && v.nodeType ? v : el('div', { text: v }));
     add('Element', '<' + n.tagName.toLowerCase() + '>');
@@ -2972,7 +3678,7 @@ html.__studio_text *{cursor:text!important}
     add('Size', Math.round(r.width) + ' × ' + Math.round(r.height) + ' px  (' + (r.width / 72).toFixed(2) + ' × ' + (r.height / 72).toFixed(2) + ' in at 72/in)');
     add('Font', fam + ' ' + cs.fontWeight + (cs.fontStyle !== 'normal' ? ' ' + cs.fontStyle : ''));
     add('Size / line', cs.fontSize + ' / ' + cs.lineHeight + (cs.letterSpacing !== 'normal' ? ' · tracking ' + cs.letterSpacing : ''));
-    add('Colour', el('div', {}, el('span', { class: 'swatch', style: { background: cs.color } }), rgbToHex(cs.color)));
+    add('Color', el('div', {}, el('span', { class: 'swatch', style: { background: cs.color } }), rgbToHex(cs.color)));
     add('Background', el('div', {}, el('span', { class: 'swatch', style: { background: cs.backgroundColor } }), rgbToHex(cs.backgroundColor)));
     if (cs.textTransform !== 'none') add('Transform', cs.textTransform);
     add('Source', loc ? 'line ' + lineOf(S.source, loc.s) : (n.getAttribute('data-dc-tpl') != null ? 'built by the template (not found as plain markup)' : 'not found in the file (made by script)'));
@@ -2980,9 +3686,9 @@ html.__studio_text *{cursor:text!important}
     const txt = norm(n.innerText || '');
     if (txt) pane.append(el('h3', { text: 'Text' }), el('div', { class: 'small', style: { whiteSpace: 'pre-wrap' }, text: short(txt, 600) }));
     pane.append(el('div', { class: 'row', style: { marginTop: '12px', flexWrap: 'wrap' } },
-      el('button', { text: 'Edit text', onclick: () => { setMode('text'); startTextEdit(n, null); } }),
+      el('button', { text: 'Edit text', onclick: () => { setMode('text'); startTextEdit(here(), null); } }),
       el('button', { text: 'Ask Claude…', onclick: () => openChat(null) }),
-      el('button', { text: 'Comment', onclick: () => { const rr = n.getBoundingClientRect(); openCommentDraft(n, { clientX: rr.left + 8, clientY: rr.top + 8 }); } }),
+      el('button', { text: 'Comment', onclick: () => { const rr = here().getBoundingClientRect(); openCommentDraft(here(), { clientX: rr.left + 8, clientY: rr.top + 8 }); } }),
       loc ? el('button', { text: 'Show in code', onclick: () => showInCode(loc.s, loc.e) }) : null));
   }
   function showInCode(s, e) {
@@ -3008,7 +3714,7 @@ html.__studio_text *{cursor:text!important}
         if (await saveComments()) toast(open.length + ' comment' + (open.length === 1 ? '' : 's') + ' resolved');
         renderPins(); renderComments();
       } }),
-      el('button', { class: open.length ? 'primary' : '', text: 'Send to Claude', title: 'Send the open comments on this page to Claude', disabled: !open.length, onclick: () => {
+      el('button', { class: open.length ? 'primary' : '', text: 'Ask Claude about these comments', title: 'Ask Claude to look at the open comments on this page', disabled: !open.length, onclick: () => {
         openChat('Address the open comments on this page.', { comments: true, replace: false });
       } })));
     if (!list.length) pane.append(el('p', { class: 'muted', text: 'Choose Comment (C) and click the page to pin a note.' }));
@@ -3030,9 +3736,9 @@ html.__studio_text *{cursor:text!important}
         })(),
         el('div', { class: 'row' },
           el('button', { class: 'link', text: c.resolved ? 'Reopen' : 'Resolve', onclick: async () => { c.resolved = !c.resolved; await saveComments(); renderPins(); renderComments(); } }),
-          el('button', { class: 'link', text: 'Show', onclick: () => { const t = findByKey(c.key); if (t) { select(t, true); t.scrollIntoView({ block: 'center' }); } else toast('That element is not on the page any more.'); } }),
+          el('button', { class: 'link', text: 'Show', onclick: () => { const t = findNote(c); if (t) { select(t, true); t.scrollIntoView({ block: 'center' }); } else toast('That element is not on the page any more.'); } }),
           el('button', { class: 'link', text: 'Ask Claude', onclick: () => {
-            const t = findByKey(c.key); if (t) select(t, true);
+            const t = findNote(c); if (t) select(t, true);
             openChat(c.text);
           } }),
           el('div', { class: 'spacer' }),
@@ -3040,7 +3746,7 @@ html.__studio_text *{cursor:text!important}
     });
   }
 
-  // ---- Edit: the selected element's look, changed visually (Claude Design's Edit mode). Changes show at once on the
+  // ---- Edit: the selected element's look, changed visually. Changes show at once on the
   //      canvas; Apply writes them into the element's inline style (and src, alt or href) in the file, kept in History.
   S.ed = null;
   const ED_TEXT_TAGS = /^(H[1-6]|P|SPAN|A|LI|TD|TH|LABEL|BUTTON|B|STRONG|EM|I|SMALL|BLOCKQUOTE|FIGCAPTION|DT|DD)$/;
@@ -3049,16 +3755,22 @@ html.__studio_text *{cursor:text!important}
   function edDirty() { return !!S.ed && (Object.keys(S.ed.changes).length > 0 || Object.keys(S.ed.attrs).length > 0); }
   function edBegin(n) {
     if (S.ed && S.ed.el === n) return;
-    S.ed = n ? { el: n, orig: n.getAttribute('style'), origAttrs: {}, changes: {}, attrs: {} } : null;
+    S.ed = n ? { el: n, orig: n.getAttribute('style'), origAttrs: {}, changes: {}, attrs: {}, place: null, seat: seatOf(n) } : null;
   }
-  async function edLeave() {   // the selection is moving on: keep or drop unsaved edits
+  // The selection is moving on: keep or drop unsaved edits. False when the person stays with them. (It is asked once, whoever wants to know)
+  let leaving = null;
+  function edLeave() { return leaving || (leaving = edAsk().finally(() => { leaving = null; })); }
+  async function edAsk() {
+    await keptBack();
     if (!edDirty()) return true;
-    const keep = await askConfirm('Save your edits?', 'You changed the look of <' + describe(S.ed.el) + '> and have not applied it. Apply the changes to the page?', 'Apply');
-    if (keep) await edApply(); else edDiscard(true);
-    return true;
+    const keep = await askKeep('Save your edits?', 'You changed the look of <' + describe(S.ed.el) + '> and have not applied it. Apply the changes to the page?', 'Apply');
+    if (keep === null) return false;
+    if (keep) { await keptBack(); await edApply(); } else { S.kept = null; edDiscard(true); }   // (while the question was open, the page may have been read again)
+    return !edDirty();
   }
   function edSet(prop, value) {
     if (!S.ed) return;
+    edPlace();
     const el = S.ed.el;
     if (value === null || value === '') { S.ed.changes[prop] = null; el.style.removeProperty(prop); }
     else { S.ed.changes[prop] = String(value); el.style.setProperty(prop, String(value)); }
@@ -3066,6 +3778,7 @@ html.__studio_text *{cursor:text!important}
   }
   function edAttr(name, value) {
     if (!S.ed) return;
+    edPlace();
     if (!(name in S.ed.origAttrs)) S.ed.origAttrs[name] = S.ed.el.getAttribute(name);
     S.ed.attrs[name] = value;
     if (value === null) S.ed.el.removeAttribute(name); else S.ed.el.setAttribute(name, value);
@@ -3100,13 +3813,18 @@ html.__studio_text *{cursor:text!important}
   function edLocate(src, n) {
     const texts = textNodesOf(n).map(x => x.data);
     let loc = texts.length ? locate(src, n, texts) : null;
-    if (!loc) loc = locate(src, n, null);
+    if (!loc && n.closest('[data-dc-tpl]')) loc = locate(src, n, null);
     if (loc) return loc;
     const tag = n.tagName.toLowerCase(), ix = indexSource(src);
     const starts = [];
-    for (let k = 0; k < ix.toks.length; k++) { const t = ix.toks[k]; if (t.t === 'start' && t.name === tag && ix.end[k] >= 0) starts.push({ s: t.s, e: ix.toks[ix.end[k]].e }); }
-    const doms = [...n.ownerDocument.getElementsByTagName(n.tagName)].filter(x => !x.closest('#__studio_layer'));
-    return doms.length === starts.length ? starts[doms.indexOf(n)] || null : null;
+    for (let k = 0; k < ix.toks.length; k++) { const t = ix.toks[k]; if (t.t === 'start' && t.name === tag && ix.end[k] >= 0) starts.push({ s: t.s, e: ix.toks[ix.end[k]].e, k }); }
+    const doms = partsOf(n.ownerDocument, n.tagName), at = doms.length === starts.length ? starts[doms.indexOf(n)] : null;
+    if (!at) return null;
+    // The page has as many of its kind as the file, so it is the one in its place there. Unless a script made it: then its words are others, and nothing else says it is the same
+    const open = src.slice(at.s, openTagEnd(src, at.s)), says = a => { const m = new RegExp('\\s' + a + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i').exec(open); return m ? decode(m[1] || m[2] || m[3] || '') : ''; };
+    const alike = a => says(a) === (n.getAttribute(a) || ''), there = segsIn(ix, src, at.k, ix.end[at.k]).map(x => norm(x.text)).filter(Boolean).join('\n');
+    if (texts.map(norm).filter(Boolean).join('\n') === there) return there || (alike('id') && alike('src')) ? at : null;
+    return (says('id') || says('class')) && alike('id') && alike('class') ? at : null;   // (a number that counts up)
   }
   function openTagEnd(src, s) {
     let q = null;
@@ -3120,8 +3838,13 @@ html.__studio_text *{cursor:text!important}
     if (vals.some(v => /\{\{|\}\}|"/.test(v) && !/^[^"]*$/.test(v.replace(/"/g, '')))) { toast('A value contains characters the file cannot hold; use Apply via Claude.', true); return; }
     try {
       const cur = await api('file?' + qs({ project, path }));
-      const src = cur.content;
-      const loc = edLocate(src, el);
+      const src = cur.content, was = S.ed.place;
+      let loc = null;
+      if (was && was.src !== null && was.s >= 0 && was.src !== src) {   // the file was changed, and the page is not read again yet
+        const s = follow(was.src, src, was.s, was.e);
+        if (s < 0) throw new Error('the page was changed there a moment ago');
+        loc = { s };
+      } else loc = edLocate(src, el);
       if (!loc) throw new Error('this element was not found once in the source (it may be made by a script or a template)');
       const te = openTagEnd(src, loc.s);
       let tag = src.slice(loc.s, te);
@@ -3140,10 +3863,10 @@ html.__studio_text *{cursor:text!important}
       const r = await api('file', { project, path, content: out, label: 'Edit: <' + el.tagName.toLowerCase() + '> ' + Object.keys(ch).concat(Object.keys(at)).slice(0, 4).join(', '), baseMtime: cur.mtime });
       if (S.project !== project || S.path !== path) return;
       S.mtime = String(r.mtime); S.source = out; renderCode(); if (S.rightTab === 'history') renderHistory();
-      S.ed.changes = {}; S.ed.attrs = {}; S.ed.orig = el.getAttribute('style');
+      S.ed.changes = {}; S.ed.attrs = {}; S.ed.orig = el.getAttribute('style'); S.ed.place = null;
       S.pendingSel = selKey(el);
       toast('Edits applied to the page');
-      setTimeout(reloadFrame, 200);
+      reloadSoon(project, path);
     } catch (e) {
       const ask = await askConfirm('Apply via Claude', 'The studio could not write this change itself: ' + e.message + '. Ask Claude to make it?', 'Ask Claude');
       if (ask) edViaClaude();
@@ -3159,6 +3882,7 @@ html.__studio_text *{cursor:text!important}
   async function edStructure(op) {   // duplicate or delete the selected element in the source
     if (!S.ed) return;
     const el = S.ed.el, project = S.project, path = S.path;
+    if (op !== 'delete' && !(await edLeave())) return;   // a copy is made of what is in the file
     if (op === 'delete' && !(await askConfirm('Delete element', 'Delete <' + describe(el) + '> from the page? History keeps the version before.', 'Delete'))) return;
     try {
       const cur = await api('file?' + qs({ project, path }));
@@ -3174,16 +3898,16 @@ html.__studio_text *{cursor:text!important}
       const r = await api('file', { project, path, content: out, label: (op === 'duplicate' ? 'Duplicate' : op === 'delete' ? 'Delete' : 'Insert ' + op + ' after') + ' <' + el.tagName.toLowerCase() + '>', baseMtime: cur.mtime });
       S.mtime = String(r.mtime); S.source = out; renderCode();
       S.ed = null; if (op === 'delete') S.sel = null; else S.pendingSel = selKey(el);
-      toast(op === 'duplicate' ? 'Element duplicated' : op === 'delete' ? 'Element deleted' : 'Inserted a new ' + op + ' after it'); setTimeout(reloadFrame, 200);
+      toast(op === 'duplicate' ? 'Element duplicated' : op === 'delete' ? 'Element deleted' : 'Inserted a new ' + op + ' after it'); reloadSoon(project, path);
     } catch (e) { toast((op === 'duplicate' ? 'Duplicate' : 'Delete') + ' failed: ' + e.message, true); }
   }
-  // tokens of the design system: colours and fonts defined on :root (written as var(--name), not raw values)
+  // tokens of the design system: colors and fonts defined on :root (written as var(--name), not raw values)
   function edTokens() {
     const out = { colors: [], fonts: [] };
     try {
       const cs = edWin().getComputedStyle(edWin().document.documentElement);
       for (let i = 0; i < cs.length; i++) {
-        const name = cs[i]; if (!name.startsWith('--')) continue;
+        const name = cs[i]; if (!name.startsWith('--') || name.startsWith('--studio-')) continue;   // (the studio's own names are never a page's colors)
         const v = cs.getPropertyValue(name).trim();
         if (/^#[0-9a-f]{3,8}$/i.test(v) || /^rgba?\(/i.test(v)) { if (!out.colors.some(c => c[1].toLowerCase() === v.toLowerCase())) out.colors.push([name, v]); }
         else if (/^--font/.test(name)) out.fonts.push([name, v]);
@@ -3205,7 +3929,7 @@ html.__studio_text *{cursor:text!important}
     pane.innerHTML = '';
     if (S.previewing) { pane.append(el('p', { class: 'muted', text: 'This is an earlier version (read only).' })); return; }
     if (!S.sel || !S.sel.isConnected) {
-      pane.append(el('p', { class: 'muted', text: 'Select an element on the page (Select mode, V) to change its look: type, colour, size, spacing, layout, border, effects.' }),
+      pane.append(el('p', { class: 'muted', text: 'Select an element on the page (Select mode, V) to change its look: type, color, size, spacing, layout, border, effects.' }),
         el('button', { text: 'Select an element', onclick: () => setMode('select') }));
       return;
     }
@@ -3231,19 +3955,20 @@ html.__studio_text *{cursor:text!important}
     };
     const seg = (p, options) => el('div', { class: 'seg ed-seg' }, options.map(([v, label, title]) => el('button', { class: shown(p).trim() === v ? 'on' : '', text: label, title: title || v, onclick: () => { edSet(p, v); renderEdit(); } })));
     const color = p => {
-      const c = shown(p).trim(), isNone = /^(transparent|rgba\([^)]*,\s*0\))$/.test(c);
+      const raw = shown(p).trim(), c = /^var\(/.test(raw) ? cs.getPropertyValue(p).trim() : raw;   // (a name of the page's own means nothing out here)
+      const isNone = /^(transparent|rgba\([^)]*,\s*0\))$/.test(c);
       const hex = toHex6(c), chosen = val(p);
       const tokName = (chosen && (chosen.match(/^var\((--[\w-]+)\)$/) || [])[1]) || ((tok.colors.find(([, v]) => !isNone && toHex6(v) === hex && !/rgba\([^)]*,\s*0(\.\d+)?\)/.test(v)) || [])[0]);
-      const inp = el('input', { type: 'color', value: hex, title: 'Choose any colour' });
+      const inp = el('input', { type: 'color', value: hex, title: 'Choose any color' });
       const chip = el('label', { class: 'ed-chip' + (isNone ? ' none' : ''), title: p }, el('span', { style: { background: isNone ? '' : c } }), inp);
       inp.oninput = () => { edSet(p, inp.value); chip.firstChild.style.background = inp.value; chip.classList.remove('none'); txt.textContent = inp.value.toUpperCase(); };
       const txt = el('span', { class: 'ed-cval', text: isNone ? 'None' : tokName ? tokName.replace(/^--/, '') : hex.toUpperCase(), title: c });
       const swatches = el('div', { class: 'ed-swatches' }, tok.colors.slice(0, 20).map(([name, v]) => el('button', { class: 'sw' + (tokName === name ? ' on' : ''), title: name.replace(/^--/, '') + '  ' + v, style: { background: v }, onclick: () => { edSet(p, 'var(' + name + ')'); renderEdit(); } })));
-      const drop = window.EyeDropper ? el('button', { class: 'ed-ico', text: '⌖', title: 'Pick a colour from the screen', onclick: async () => {
+      const drop = window.EyeDropper ? el('button', { class: 'ed-ico', title: 'Pick a color from the screen', 'aria-label': 'Pick a color from the screen', onclick: async () => {
         try { const r = await new window.EyeDropper().open(); edSet(p, r.sRGBHex); renderEdit(); } catch (e) { /* cancelled */ }
-      } }) : null;
+      } }, ico('eyedrop', 14)) : null;
       return el('div', { class: 'ed-color' }, el('div', { class: 'ed-crow' }, chip, txt, el('div', { class: 'spacer' }), drop,
-        isNone ? null : el('button', { class: 'ed-ico', text: '⊘', title: 'No colour (transparent)', onclick: () => { edSet(p, 'transparent'); renderEdit(); } }),
+        isNone ? null : el('button', { class: 'ed-ico', title: 'No color (transparent)', 'aria-label': 'No color (transparent)', onclick: () => { edSet(p, 'transparent'); renderEdit(); } }, ico('nocolor', 14)),
         n.style.getPropertyValue(p) || val(p) ? unset(p) : null), tok.colors.length ? swatches : null);
     };
     const sec = (title, ...body) => { const d = el('details', { class: 'ed-sec', open: true }, el('summary', { text: title }), ...body); return d; };
@@ -3269,21 +3994,21 @@ html.__studio_text *{cursor:text!important}
         row('Size', num('font-size', 'px', { min: 4 })), row('Line height', num('line-height', 'px', { step: 0.5 })), row('Letter spacing', num('letter-spacing', 'px', { step: 0.1 })),
         row('Align', seg('text-align', [['left', 'L'], ['center', 'C'], ['right', 'R'], ['justify', 'J']])),
         row('Style', seg('font-style', [['normal', 'Normal'], ['italic', 'Italic']])),
-        row('Case', seg('text-transform', [['none', 'Aa', 'as written'], ['uppercase', 'AA', 'capitals'], ['lowercase', 'aa', 'lower case'], ['capitalize', 'Ab', 'each word capitalised']])),
+        row('Case', seg('text-transform', [['none', 'Aa', 'as written'], ['uppercase', 'AA', 'capitals'], ['lowercase', 'aa', 'lower case'], ['capitalize', 'Ab', 'each word capitalized']])),
         row('Decoration', seg('text-decoration-line', [['none', 'None'], ['underline', 'Underline'], ['line-through', 'Strike']])),
-        row('Colour', color('color'))));
+        row('Color', color('color'))));
     }
     const grad = (() => {
       const gi = shown('background-image').trim();
       const gm = gi.match(/^linear-gradient\((?:(-?[\d.]+)deg,\s*)?(rgba?\([^)]*\)|#[0-9a-f]+)[^,]*,\s*(rgba?\([^)]*\)|#[0-9a-f]+)/i);
-      if (!gm) return el('button', { class: 'ed-add', text: '+ Add gradient', disabled: /url\(/.test(gi), title: /url\(/.test(gi) ? 'This element has a background picture' : 'A two-colour linear gradient over the background', onclick: () => { edSet('background-image', 'linear-gradient(180deg, #ffffff, ' + toHex6(cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '#e3dccd' : cs.backgroundColor) + ')'); renderEdit(); } });
+      if (!gm) return el('button', { class: 'ed-add', text: '+ Add gradient', disabled: /url\(/.test(gi), title: /url\(/.test(gi) ? 'This element has a background picture' : 'A two-color linear gradient over the background', onclick: () => { edSet('background-image', 'linear-gradient(180deg, #ffffff, ' + toHex6(cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '#e3dccd' : cs.backgroundColor) + ')'); renderEdit(); } });
       const a = el('input', { type: 'number', value: gm[1] != null ? Math.round(+gm[1]) : 180, min: 0, max: 360, title: 'angle' });
       const c1 = el('input', { type: 'color', value: toHex6(gm[2]) }), c2 = el('input', { type: 'color', value: toHex6(gm[3]) });
       const go = () => { [c1, c2].forEach(c => { if (c.previousSibling) c.previousSibling.style.background = c.value; }); edSet('background-image', 'linear-gradient(' + a.value + 'deg, ' + c1.value + ', ' + c2.value + ')'); };
       [a, c1, c2].forEach(x => { x.oninput = go; });
       return el('div', { class: 'ed-crow' }, el('span', { class: 'ed-num' }, a, el('span', { class: 'u', text: '°' })),
         el('label', { class: 'ed-chip', title: 'From' }, el('span', { style: { background: gm[2] } }), c1), el('label', { class: 'ed-chip', title: 'To' }, el('span', { style: { background: gm[3] } }), c2),
-        el('div', { class: 'spacer' }), el('button', { class: 'ed-ico', text: '−', title: 'Remove the gradient', onclick: () => { edSet('background-image', 'none'); renderEdit(); } }));
+        el('div', { class: 'spacer' }), el('button', { class: 'ed-ico', title: 'Remove the gradient', 'aria-label': 'Remove the gradient', onclick: () => { edSet('background-image', 'none'); renderEdit(); } }, ico('minus', 14)));
     })();
     pane.append(sec('Fill', row('Background', color('background-color')), row('Gradient', grad)));
     const sizeMode = p => {
@@ -3318,7 +4043,7 @@ html.__studio_text *{cursor:text!important}
     pane.append(sec('Border', ...(noBorder ? [row('', el('button', { class: 'ed-add', text: '+ Add border', onclick: () => { edSet('border-width', '1px'); edSet('border-style', 'solid'); edSet('border-color', tok.colors.some(([nm]) => nm === '--gray-border') ? 'var(--gray-border)' : '#d9dcdd'); renderEdit(); } }))] : [
       row('Width', num('border-width', 'px', { min: 0 })),
       row('Style', seg('border-style', [['none', 'None'], ['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']])),
-      row('Colour', color('border-color'))]),
+      row('Color', color('border-color'))]),
       row('Radius', num('border-radius', 'px', { min: 0 }))));
     const shadow = (() => {
       const bs = (shown('box-shadow') || 'none').trim();
@@ -3331,12 +4056,12 @@ html.__studio_text *{cursor:text!important}
       const c = el('input', { type: 'color', value: toHex6('rgb(' + rgbParts.slice(0, 3).join(',') + ')') });
       const o = el('input', { type: 'number', value: Math.round((rgbParts[3] != null ? rgbParts[3] : 1) * 100), min: 0, max: 100, title: 'opacity %' });
       const ins = el('input', { type: 'checkbox', checked: /\binset\b/.test(first) });
-      const chip = el('label', { class: 'ed-chip', title: 'Shadow colour' }, el('span', { style: { background: c.value } }), c);
+      const chip = el('label', { class: 'ed-chip', title: 'Shadow color' }, el('span', { style: { background: c.value } }), c);
       const go = () => { const h = c.value; chip.firstChild.style.background = h; const rgb = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).join(', '); edSet('box-shadow', (ins.checked ? 'inset ' : '') + x.value + 'px ' + y.value + 'px ' + b.value + 'px ' + s.value + 'px rgba(' + rgb + ', ' + (o.value / 100) + ')'); };
       [x, y, b, s, c, o].forEach(i => { i.oninput = go; }); ins.onchange = go;
       return el('div', { class: 'ed-shadow' }, el('div', { class: 'ed-grid4' }, xl, yl, bl, sl),
         el('div', { class: 'ed-crow' }, chip, el('span', { class: 'ed-num' }, o, el('span', { class: 'u', text: '%' })), el('label', { class: 'small ed-check' }, ins, 'Inset'),
-          el('div', { class: 'spacer' }), el('button', { class: 'ed-ico', text: '−', title: 'Remove the shadow', onclick: () => { edSet('box-shadow', 'none'); renderEdit(); } })));
+          el('div', { class: 'spacer' }), el('button', { class: 'ed-ico', title: 'Remove the shadow', 'aria-label': 'Remove the shadow', onclick: () => { edSet('box-shadow', 'none'); renderEdit(); } }, ico('minus', 14))));
     })();
     const opv = Math.round(parseFloat(shown('opacity') || '1') * 100);
     const op = el('input', { type: 'range', min: 0, max: 100, value: opv });
@@ -3360,12 +4085,24 @@ html.__studio_text *{cursor:text!important}
     const link = n.closest('a');
     if (link) {
       const href = el('input', { type: 'text', value: link.getAttribute('href') || '', placeholder: 'https://…' });
-      href.onchange = () => { if (link !== n) { select(link, true); edBegin(link); } edAttr('href', href.value); };
+      href.onchange = async () => {   // the address belongs to the link around the words: what is changed on the words comes first
+        const to = href.value, on = S.ed && S.ed.el, link = on && on.closest('a');   // (as it is now: a script may have drawn it anew)
+        if (!link) return;
+        if (link !== on) {
+          if (edDirty() && !(await edLeave())) { href.value = link.getAttribute('href') || ''; return; }
+          if (!link.isConnected || link.ownerDocument !== frame.contentDocument) return;
+          S.ed = null; edBegin(link);
+        }
+        edAttr('href', to);
+        if (link === on) return;
+        const go = () => { if (S.ed && S.ed.el === link) select(link, true); };   // draws this tab anew: not under a button that is being pressed (Apply)
+        if ($('#pane-edit button:active')) document.addEventListener('pointerup', () => setTimeout(go), { once: true }); else go();
+      };
       pane.append(sec('Link', row('Address', href)));
     }
     pane.append(el('div', { class: 'ed-actions row' },
       el('button', { text: 'Duplicate element', onclick: () => edStructure('duplicate') }),
-      (() => { const s = el('select', { title: 'Insert a new element after the selected one' }, [['', 'Insert after…'], ['text', 'Text'], ['image', 'Image'], ['box', 'Box'], ['divider', 'Divider']].map(([v, l]) => el('option', { value: v, text: l }))); s.onchange = () => { if (s.value) edStructure(s.value); }; return s; })(),
+      (() => { const s = el('select', { title: 'Insert a new element after the selected one' }, [['', 'Insert after…'], ['text', 'Text'], ['image', 'Image'], ['box', 'Box'], ['divider', 'Divider']].map(([v, l]) => el('option', { value: v, text: l }))); s.onchange = () => { const what = s.value; s.value = ''; if (what) edStructure(what); }; return s; })(),
       el('button', { class: 'danger', text: 'Delete element', onclick: () => edStructure('delete') }),
       el('div', { class: 'spacer' }),
       el('button', { text: 'Apply via Claude', title: 'Ask Claude to make these changes (when the studio cannot write them itself, or to keep the brand rules)', onclick: edViaClaude })));
@@ -3378,10 +4115,12 @@ html.__studio_text *{cursor:text!important}
     return '../'.repeat(a.length - i) + b.slice(i).join('/');
   }
 
-  // ---- Drawing: Markup on the page and the Sketch pad share it (pen, line, arrow, box, oval, note; colours; undo)
+  // ---- Drawing: Markup on the page and the Sketch pad share it (pen, line, arrow, box, oval, note; colors; undo)
+  // the pens: names in studio.css that look the same in both themes, so a mark shows on a light page and on a dark one
+  const PEN_COLORS = [['--ui-pen-1', 'Magenta'], ['--ui-pen-2', 'Blue'], ['--ui-pen-3', 'Amber'], ['--ui-pen-4', 'Green'], ['--ui-paper-ink', 'Ink']];
   class Draw {
     constructor(canvas, opts) {
-      this.c = canvas; this.g = canvas.getContext('2d'); this.items = []; this.tool = 'pen'; this.color = '#e0402a'; this.width = 3;
+      this.c = canvas; this.g = canvas.getContext('2d'); this.items = []; this.tool = 'pen'; this.color = themeColor('--ui-pen-1'); this.width = 3;
       this.bg = (opts && opts.bg) || null; this.onchange = (opts && opts.onchange) || (() => {});
       this.cur = null;
       const pt = e => { const r = this.c.getBoundingClientRect(); return [(e.clientX - r.left) * this.c.width / r.width, (e.clientY - r.top) * this.c.height / r.height]; };
@@ -3428,19 +4167,20 @@ html.__studio_text *{cursor:text!important}
       } else if (it.t === 'rect') { g.strokeRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)); }
       else if (it.t === 'oval') { g.beginPath(); g.ellipse((ax + bx) / 2, (ay + by) / 2, Math.abs(bx - ax) / 2 || 1, Math.abs(by - ay) / 2 || 1, 0, 0, Math.PI * 2); g.stroke(); }
       else if (it.t === 'note') {
-        g.font = '600 16px "Segoe UI", system-ui, sans-serif';
+        g.font = '600 16px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
         const lines = String(it.text).split('\n'), w = Math.max(...lines.map(l => g.measureText(l).width)) + 20, h = lines.length * 20 + 14;
-        g.fillStyle = '#fff3b0'; g.strokeStyle = it.color; g.lineWidth = 2;
-        g.beginPath(); g.roundRect ? g.roundRect(it.x, it.y, w, h, 6) : g.rect(it.x, it.y, w, h); g.fill(); g.stroke();
-        g.fillStyle = '#3a2f12'; lines.forEach((l, i) => g.fillText(l, it.x + 10, it.y + 24 + i * 20));
+        g.fillStyle = themeColor('--ui-paper'); g.strokeStyle = it.color; g.lineWidth = 2;
+        g.beginPath(); g.rect(it.x, it.y, w, h); g.fill(); g.stroke();
+        g.fillStyle = themeColor('--ui-paper-ink'); lines.forEach((l, i) => g.fillText(l, it.x + 10, it.y + 24 + i * 20));
       }
     }
   }
   function drawToolbar(d, extra) {
-    const tools = [['pen', '✎', 'Pen'], ['line', '╱', 'Line'], ['arrow', '➚', 'Arrow'], ['rect', '▭', 'Box'], ['oval', '◯', 'Oval'], ['note', '✉', 'Note']];
+    const tools = [['pen', 'pencil', 'Pen'], ['line', 'line', 'Line'], ['arrow', 'arrow', 'Arrow'], ['rect', 'box', 'Box'], ['oval', 'oval', 'Oval'], ['note', 'note', 'Note']];
     const bar = el('div', { class: 'draw-bar' });
-    const seg = el('div', { class: 'seg' }, tools.map(([t, g, title]) => el('button', { class: d.tool === t ? 'on' : '', text: g, title, onclick: e => { d.tool = t; [...seg.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); } })));
-    const colors = el('div', { class: 'draw-colors' }, ['#e0402a', '#2f6fd6', '#e5a52b', '#1f8a4c', '#222222'].map(c => el('button', { class: 'sw' + (d.color === c ? ' on' : ''), style: { background: c }, title: c, onclick: e => { d.color = c; [...colors.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); } })));
+    const seg = el('div', { class: 'seg' }, tools.map(([t, g, title]) => el('button', { class: d.tool === t ? 'on' : '', title, 'aria-label': title, onclick: e => { d.tool = t; [...seg.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); } }, ico(g, 15))));
+    const colors = el('div', { class: 'draw-colors' }, PEN_COLORS.map(([name, label]) => { const c = themeColor(name); return el('button', { class: 'sw' + (d.color === c ? ' on' : ''), style: { background: c }, title: label, 'aria-label': label,
+      onclick: e => { d.color = c; [...colors.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); } }); }));
     const w = el('select', { title: 'Line width' }, [2, 3, 5, 8].map(v => el('option', { value: v, text: v + ' px', selected: v === d.width })));
     w.onchange = () => { d.width = +w.value; };
     bar.append(seg, colors, w, el('button', { text: 'Undo', onclick: () => d.undo() }), el('button', { text: 'Clear', onclick: () => d.clear() }), ...(extra || []));
@@ -3457,11 +4197,11 @@ html.__studio_text *{cursor:text!important}
     $('#frameWrap').append(cv);
     const d = new Draw(cv);
     const bar = drawToolbar(d, [el('span', { class: 'mk-hint', text: 'Draw on the page, then send the picture with a note.' }), el('div', { class: 'spacer' }),
-      el('button', { text: 'Done', title: 'Stop marking up (the drawing is dropped)', onclick: endMarkup }),
-      el('button', { class: 'primary', text: 'Send to Claude…', onclick: () => sendMarkup(d) })]);
+      el('button', { text: 'Done', title: 'Stop marking up (the drawing is dropped)', onclick: () => endMarkup() }),   // (not endMarkup itself: it would be given the click as its argument, and Markup would stay the chosen tool)
+      el('button', { class: 'primary', text: 'Ask Claude…', onclick: () => sendMarkup(d) })]);
     bar.id = 'markupBar';
     bar.prepend(el('span', { class: 'mk-label', text: 'Markup' }));
-    $('#canvas').insertBefore(bar, $('#stage'));
+    $('#stage').before(bar);   // above the page, under the bar of the canvas
     S.markup = { cv, d, bar };
   }
   function endMarkup(fromMode) {
@@ -3491,12 +4231,10 @@ html.__studio_text *{cursor:text!important}
         const paths = await uploadFiles([new File([blob], name, { type: 'image/png' })], 'uploads');
         if (!paths.length) throw new Error('the picture could not be saved');
         modalClose(); endMarkup();
-        S.attach.push(...paths);
-        openChat('I marked up the page (attached: ' + name + '; my drawing is in colour over the page). ' + (note.value.trim() || 'Make the changes I marked.'), { page: true });
-        sendAsk();
+        sendNow('I marked up the page (attached: ' + name + '; my drawing is in color over the page). ' + (note.value.trim() || 'Make the changes I marked.'), { page: true, attach: paths });
       } catch (e) { toast('Markup not sent: ' + e.message, true); go.disabled = false; }
     } });
-    modalOpen('Send the markup to Claude', el('div', {}, el('p', { class: 'small muted', text: 'Claude gets a picture of the page with your drawing on it, the page itself and your note.' }), note,
+    modalOpen('Ask Claude about your markup', el('div', {}, el('p', { class: 'small muted', text: 'Claude gets a picture of the page with your drawing on it, the page itself and your note.' }), note,
       el('div', { class: 'row end', style: { marginTop: '8px' } }, el('button', { text: 'Cancel', onclick: modalClose }), go)));
     setTimeout(() => note.focus(), 0);
   }
@@ -3504,8 +4242,8 @@ html.__studio_text *{cursor:text!important}
   // Sketch: draw a layout by hand; the picture goes to Claude as the starting point (home composer and chat)
   function openSketch(onUse) {
     const cv = el('canvas', { width: 1200, height: 800, class: 'sketch-canvas' });
-    const d = new Draw(cv, { bg: '#ffffff' });
-    d.color = '#222222'; d.width = 3; d.render();
+    const d = new Draw(cv, { bg: themeColor('--ui-paper') });
+    d.color = themeColor('--ui-paper-ink'); d.width = 3; d.render();
     const box = el('div', { class: 'sketch' },
       el('p', { class: 'small muted', text: 'Draw the layout: boxes for pictures and blocks, lines for text, arrows and notes for what goes where. Claude builds from it.' }),
       drawToolbar(d), cv,
@@ -3530,7 +4268,7 @@ html.__studio_text *{cursor:text!important}
     try { versions = (await api('history?' + qs({ project: S.project, path: S.path }))).versions; } catch (e) { pane.textContent = e.message; return; }
     const maker = el('p', { class: 'small ver-maker' });
     pane.append(maker, el('p', { class: 'small muted ver-intro', text: 'Each version is the page as it was before the change it names. Every change, by you, by an AI or on disk, keeps one; Undo restores the newest.' }));
-    api('authors?' + qs({ project: S.project, path: S.path })).then(a => { maker.textContent = a.label; maker.title = 'Who made this page (from .studio/authors.json, or the made-by comments in it)'; }).catch(() => maker.remove());
+    api('authors?' + qs({ project: S.project, path: S.path })).then(a => { maker.textContent = a.label === 'Unknown' ? 'Who made this page is not recorded.' : a.label; maker.title = 'Who made this page (from .studio/authors.json, or the made-by comments in it)'; }).catch(() => maker.remove());
     if (!versions.length) { pane.append(el('p', { class: 'muted', text: 'No earlier versions yet.' })); return; }
     const html = isHtml(S.path);
     for (const v of versions) {
@@ -3555,12 +4293,13 @@ html.__studio_text *{cursor:text!important}
     }
   }
   // an earlier version shown on the canvas, read only, with a bar to go back or restore it
-  function previewVersion(v) {
+  async function previewVersion(v) {
+    if (!(await edLeave()) || !(await notesLeave())) return;
     if (S.editing) commitTextEdit();
     S.previewing = v;
-    frame.src = pageUrl(S.project, S.path) + '?studio=1&v=' + encodeURIComponent(v.id) + '&t=' + Date.now();
+    show(pageUrl(S.project, S.path) + '?studio=1&v=' + encodeURIComponent(v.id) + '&t=' + Date.now());
     let bar = $('#versionBar');
-    if (!bar) { bar = el('div', { id: 'versionBar' }); $('#canvas').insertBefore(bar, $('#stage')); }
+    if (!bar) { bar = el('div', { id: 'versionBar' }); $('#stage').before(bar); }
     bar.innerHTML = '';
     bar.hidden = false;
     bar.append(el('span', {}, el('b', { text: 'Version preview: ' }), v.label + ' · ' + ago(v.time) + ' (read only)'), el('div', { class: 'spacer' }),
@@ -3614,8 +4353,10 @@ html.__studio_text *{cursor:text!important}
   async function refreshSource() {
     if (!S.path || !isText(S.path)) return;
     const r = await api('file?' + qs({ project: S.project, path: S.path }));
+    const tweaks = () => { try { return JSON.stringify([sourceEditmode(), sourceProps()]); } catch (e) { return ''; } }, was = tweaks();
     S.source = r.content; S.mtime = r.mtime;
     renderCode();
+    if (S.rightTab === 'tweaks' && tweaks() !== was) renderTweaks();   // after Undo its fields had the values that were taken back. (Only then: values that are typed and not saved stay)
   }
 
   // ---- Check
@@ -3676,23 +4417,35 @@ html.__studio_text *{cursor:text!important}
     } catch (e) { toast(e.message, true); }
   }
   $('#printBtn').onclick = () => {
-    try { const w = frame.contentWindow; w.focus(); (w.__studioRealPrint || w.print).call(w); } catch (e) { toast(e.message, true); }
+    const tall = frame.style.height, pv = S.preview || metaPreview();
+    try {
+      const w = frame.contentWindow;
+      frame.style.height = ((pv && pv.height) || 800) + 'px';   // the frame is as high as the whole page: one sized by its window (100vh) got sheets several times as high as paper
+      if (w.__studioPrintLast) w.__studioPrintLast();
+      w.focus(); (w.__studioRealPrint || w.print).call(w);
+      const beside = w.__studioLeftOut ? w.__studioLeftOut() : '';
+      if (beside) toast('Each page gets a sheet of its own size. What stands beside them is not printed: ' + short(beside, 240), false, 9000);
+    } catch (e) { toast(e.message, true); }
+    frame.style.height = tall;
   };
-  $('#exportBtn').onclick = e => { e.stopPropagation(); $('#exportMenu').hidden = !$('#exportMenu').hidden; };
-  document.addEventListener('click', () => { $('#exportMenu').hidden = true; });
+  shownMenu($('#exportBtn'), $('#exportMenu'));
+  // a page that is not made of sheets (a website): a picture of it is its top, of the size NO_PAGES in studio_render.py
+  const noSheets = () => { const d = frameDoc(); try { return !(d && d.querySelector('deck-stage')) && !frame.contentWindow.__studioPages().length; } catch (e) { return false; } };
+  const onlyTop = () => noSheets() && frameDoc().documentElement.scrollHeight > 1600;
+  const ONLY_TOP = 'Only the top of this page, 1200 × 1600 px, goes on the slide. The PDF has the whole page.';
   $$('#exportMenu button').forEach(b => b.onclick = () => {
     $('#exportMenu').hidden = true;
     const k = b.dataset.export;
     if (k === 'standalone') download('/api/export/standalone?' + qs({ project: S.project, path: S.path }));
     else if (k === 'zip') download('/api/export/zip?' + qs({ project: S.project }));
-    else if (k === 'pptx') { toast('Making the slides: each page is rendered, about two seconds a page…'); download('/api/export/pptx?' + qs({ project: S.project, path: S.path })); }
+    else if (k === 'pptx') { if (onlyTop()) toast(ONLY_TOP, false, 9000); toast('Making the slides: each page is rendered, about two seconds a page…'); download('/api/export/pptx?' + qs({ project: S.project, path: S.path })); }
     else if (k === 'pptx-edit') {
       let fonts = 'brand';
       const opt = (v, title, note) => el('label', { class: 'vx-opt' },
         el('input', { type: 'radio', name: 'pxf', checked: v === 'brand', onchange: () => { fonts = v; } }),
         el('div', {}, el('b', { text: title }), el('small', { text: note })));
-      modalOpen('PowerPoint, editable text', el('div', {},
-        el('p', { class: 'small muted', text: 'Each slide\'s text becomes PowerPoint text boxes you can retype and restyle, and its plain images become pictures you can move; everything else (colours, watercolor, shapes) stays as the slide\'s picture behind them. Speaker notes go into PowerPoint\'s notes.' }),
+      modalOpen('PowerPoint, editable text', el('div', {}, onlyTop() ? el('p', { class: 'small', text: ONLY_TOP }) : '',
+        el('p', { class: 'small muted', text: 'Each slide\'s text becomes PowerPoint text boxes you can retype and restyle, and its plain images become pictures you can move; everything else (colors, watercolor, shapes) stays as the slide\'s picture behind them. Speaker notes go into PowerPoint\'s notes.' }),
         opt('brand', 'Brand fonts', 'The design system\'s own fonts, as designed. The PC that opens the file needs those fonts installed (they are in the design system\'s fonts folder); otherwise PowerPoint shows a stand-in and text may wrap differently.'),
         opt('web', 'Common fonts', 'Arial and Georgia: the slides are laid out in them before export, so the text fits and looks the same on any PC, but it is not the brand type.'),
         el('div', { class: 'row end' }, el('button', { text: 'Cancel', onclick: modalClose }),
@@ -3704,8 +4457,12 @@ html.__studio_text *{cursor:text!important}
     }
     else if (k === 'png') openPngExport();
     else if (k === 'video') openVideoExport();
-    else if (k === 'pdf') { toast('Making the PDF from the page\'s own print styles…'); download('/api/export/pdf?' + qs({ project: S.project, path: S.path })); }
-    else if (k === 'handoff') { toast('Making the handoff package: the page, its assets, a picture of each page and HANDOFF.md…'); download('/api/export/handoff?' + qs({ project: S.project, path: S.path })); }
+    else if (k === 'pdf') {
+      let beside = '';
+      try { beside = frame.contentWindow.__studioBeside(); } catch (e) { /* not a page of the studio's */ }
+      if (beside) toast('Each page gets a sheet of its own size. What stands beside them is not in the PDF: ' + short(beside, 240), false, 9000);
+      toast('Making the PDF from the page\'s own print styles…'); download('/api/export/pdf?' + qs({ project: S.project, path: S.path })); }
+    else if (k === 'handoff') { toast('Making the package for developers: the page, its assets, a picture of each page and HANDOFF.md…'); download('/api/export/handoff?' + qs({ project: S.project, path: S.path })); }
     else if (k === 'element') {
       if (!S.sel || !S.sel.isConnected) { setMode('select'); toast('Select an element on the page (Select mode is on), then choose this again.'); return; }
       let pick = S.sel;
@@ -3727,9 +4484,14 @@ html.__studio_text *{cursor:text!important}
     }
   });
   $('#quitBtn').onclick = async () => {
-    if (!(await askConfirm('Quit Design Studio', 'Stop Design Studio? Your work is saved; start it again from the desktop icon.', 'Quit'))) return;
+    const open = S.path && (S.codeDirty || edDirty() || notesDirty());
+    if (!(await askConfirm('Quit Design Studio', 'Stop Design Studio? ' + (open ? 'What is not saved yet is asked about next.' : 'Your work is saved.') + ' Start it again from the desktop icon.', 'Quit'))) return;
+    if (!(await leaveAll())) return;
     try { await api('shutdown', {}); } catch (e) { /* it is stopping */ }
-    document.body.innerHTML = '<div style="margin:20vh auto;max-width:420px;text-align:center;font:15px Segoe UI,sans-serif;color:#444">Design Studio has stopped.<br><br>You can close this window.</div>';
+    // what replaces the editor: a sheet in the look's own colors (so it reads in the dark theme too), with the same mark as the brand
+    const mark = (document.querySelector('#top .brand svg') || {}).outerHTML || '';
+    document.body.className = document.body.className.replace(/\bhome\b/, '').trim();
+    document.body.innerHTML = '<div class="stopped">' + mark + '<h1>Design Studio has stopped.</h1><p>Your work is saved. You can close this window.</p></div>';
   };
   // ------------------------------------------------------------ phone
   // On the PC, the Phone dialog turns phone access on, shows a one-time pairing code (a QR code and the code to type)
@@ -3788,7 +4550,7 @@ html.__studio_text *{cursor:text!important}
           el('p', { class: 'small muted', text: 'The code works once, within 10 minutes.' }),
           el('button', { text: 'New code', onclick: async () => { await newCode(); draw(); } }));
       }
-      const list = el('div', { class: 'phone-list' }, el('div', { class: 'cd-label', text: 'Paired phones' }));
+      const list = el('div', { class: 'phone-list' }, el('div', { class: 'hm-label', text: 'Paired phones' }));
       if (!st.devices.length) list.append(el('p', { class: 'small muted', text: 'None yet.' }));
       for (const d of st.devices) {
         list.append(el('div', { class: 'phone-dev' },
@@ -3830,15 +4592,19 @@ html.__studio_text *{cursor:text!important}
   // ------------------------------------------------------------ keyboard
   function onKey(e) {
     const k = e.key.toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); doUndo(); return; }
-    if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); doRedo(); return; }
+    // while a page is marked up, Ctrl+Z takes back a line of the drawing, not a version of the page (which would drop the drawing)
+    if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); if (S.markup) S.markup.d.undo(); else doUndo(); return; }
+    if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); if (!S.markup) doRedo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '?') { e.preventDefault(); showShortcuts(); return; }
+    if (k === 'n' && !S.editing && KB.kind !== 'deck') { e.preventDefault(); openPicker(S.project); return; }   // (in a deck N shows the speaker notes)
     if (KB.kind === 'anim' && KB.anim && (k === ' ' || k === 'home')) {   // the timeline's keys: Space plays or pauses, Home rewinds
       e.preventDefault();
       if (k === ' ') { if (KB.playing) stopTimeline(); else playTimeline(); }
       else { stopTimeline(); seekAnim(0); }
       return;
     }
+    if (k === 'escape' && slideMenu()) { slideMenu().remove(); return; }
     if (k === 'v') setMode('select');
     else if (k === 't') setMode('text');
     else if (k === 'c') setMode('comment');
@@ -3855,8 +4621,9 @@ html.__studio_text *{cursor:text!important}
   }
   document.addEventListener('keydown', e => {
     const t = e.target;
-    if (!$('#modal').hidden) {   // a dialog is open: Esc closes it, and no shortcut acts behind it
+    if (!$('#modal').hidden) {   // a dialog is open: Esc closes it, Tab stays inside it, and no shortcut acts behind it
       if (e.key === 'Escape') { e.preventDefault(); modalClose(); }
+      else if (e.key === 'Tab') modalTab(e);
       return;
     }
     if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
@@ -3868,8 +4635,8 @@ html.__studio_text *{cursor:text!important}
   $('#modal').addEventListener('mousedown', e => { if (e.target === $('#modal')) modalClose(); });   // a click outside the box
   function showShortcuts() {
     const rows = [
-      ['N', 'New design (template picker)'], ['V', 'Select an element'], ['E', 'Edit the selected element\'s look'], ['T', 'Edit text in place'], ['C', 'Pin a comment'],
-      ['M', 'Markup: draw on the page, send it to Claude'], ['Space / Home', 'Animation timeline: play or pause / rewind'],
+      ['N', 'New page (template picker)'], ['V', 'Select an element'], ['E', 'Edit the selected element\'s look'], ['T', 'Edit text in place'], ['C', 'Pin a comment'],
+      ['M', 'Markup: draw on the page, then ask Claude'], ['Space / Home', 'Animation timeline: play or pause / rewind'],
       ['I or Esc', 'Interact with the page'], ['↑', 'Select the parent element'], ['+  −  0', 'Zoom in, out, fit'],
       ['Ctrl+Z / Ctrl+Y', 'Undo / Redo the page'], ['Ctrl+S', 'Save in the code view'], ['Enter / Shift+Enter', 'Send a chat message / new line'],
       ['Esc', 'Close a dialog, stop editing text'], ['?', 'This list'],
@@ -3909,7 +4676,7 @@ html.__studio_text *{cursor:text!important}
   // ------------------------------------------------------------ preview size
   $('#deviceSel').onchange = e => { S.device = parseInt(e.target.value, 10) || 0; S.maxHeight = 0; sizeFrame(true); setTimeout(() => sizeFrame(false), 400); };
 
-  // ------------------------------------------------------------ review states (Claude Design's Design System tab)
+  // ------------------------------------------------------------ review states: approved, needs review, changes requested
   S.reviews = {};
   const REVIEW_NAMES = { approved: 'Approved', 'needs-review': 'Needs review', 'changes-requested': 'Changes requested' };
   async function loadReviews() {
@@ -3923,6 +4690,7 @@ html.__studio_text *{cursor:text!important}
   async function setReview(path, status) {
     try { S.reviews = (await api('reviews', { project: S.project, path, status })).reviews || {}; } catch (e) { toast(e.message, true); return; }
     $('#reviewSel').value = (S.reviews[S.path] || {}).status || '';
+    renderPages();   // its label is in the list of pages too
     if (S.leftTab === 'system') renderSystem();
     toast(status ? 'Marked ' + REVIEW_NAMES[status].toLowerCase() : 'Review state cleared');
   }
@@ -3938,7 +4706,7 @@ html.__studio_text *{cursor:text!important}
       try {
         const r = await api('projects/new', { name: name.value, designSystem: ds.value });
         modalClose(); go(r.project, r.page);
-        toast('Project made. Ask Claude in the chat to build the piece, or edit the page.');
+        toast('Project made. Ask Claude in the chat to build the page, or edit the page.');
       } catch (e) { toast(e.message, true); }
     } });
     modalOpen('New project', el('div', {},
@@ -3950,8 +4718,7 @@ html.__studio_text *{cursor:text!important}
   };
   function projectMenu(p, anchor) {
     $$('.menu.floating').forEach(m => m.remove());
-    const r = anchor.getBoundingClientRect();
-    const m = el('div', { class: 'menu floating', style: { position: 'fixed', left: Math.min(window.innerWidth - 230, r.left) + 'px', top: (r.bottom + 2) + 'px' } },
+    const m = el('div', { class: 'menu floating', style: { position: 'fixed' } },
       el('button', { text: 'Rename…', onclick: async () => {
         m.remove(); const v = await askText('Rename project', p.title, 'Rename', null, 'The name shown in the studio. The folder on disk keeps its name, so nothing inside moves.');
         if (!v || v === p.title) return; try { await api('projects/meta', { project: p.id, title: v }); showHome(); } catch (e) { toast(e.message, true); }
@@ -3962,12 +4729,13 @@ html.__studio_text *{cursor:text!important}
         const v = await askText('Group', p.group || '', 'Move', existing, 'The home page shows a group with its filter (and in the Group column). Leave it empty for no group.' + (existing.length ? ' Groups now: ' + existing.join(', ') + '.' : ''));
         if (v === null) return; try { await api('projects/meta', { project: p.id, group: v }); showHome(); } catch (e) { toast(e.message, true); }
       } }),
-      el('button', { text: p.archived ? 'Restore from the archive' : 'Archive', title: p.archived ? 'Back to its group' : 'Hidden from the list (the Archived filter shows it); nothing is deleted', onclick: async () => {
-        m.remove(); try { await api('projects/meta', { project: p.id, archived: !p.archived }); showHome(); toast(p.archived ? 'Restored' : 'Archived: the Archived filter shows it'); } catch (e) { toast(e.message, true); }
+      el('button', { text: p.archived ? 'Restore from the archive' : 'Archive', title: p.archived ? 'Back to its group' : p.isDesignSystem ? 'Not offered for new pages any more; it stays on this page, and nothing is deleted' : 'Hidden from the list (the Archived filter shows it); nothing is deleted', onclick: async () => {
+        m.remove(); try { await api('projects/meta', { project: p.id, archived: !p.archived }); showHome(); toast(p.archived ? 'Restored' : p.isDesignSystem ? 'Archived: new pages do not offer it any more' : 'Archived: the Archived filter shows it'); } catch (e) { toast(e.message, true); }
       } }),
       el('button', { text: 'Duplicate…', onclick: async () => { m.remove(); const v = await askText('Name of the copy', p.title + ' copy', 'Duplicate'); if (!v) return; try { await api('projects/duplicate', { project: p.id, name: v }); showHome(); } catch (e) { toast(e.message, true); } } }),
       el('button', { class: 'danger', text: 'Delete', onclick: async () => { m.remove(); if (!(await askConfirm('Delete project', 'Move "' + p.title + '" to projects/.trash? Its files stay there until you empty it.', 'Delete'))) return; try { await api('projects/delete', { project: p.id }); showHome(); toast('Moved to projects/.trash'); } catch (e) { toast(e.message, true); } } }));
     document.body.append(m);
+    placeMenu(m, anchor);
     setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
   }
 
@@ -3977,9 +4745,13 @@ html.__studio_text *{cursor:text!important}
   const SEEK_EVENT = 'data-om-seek-to-time-frame', VIDEO_ATTR = 'data-om-exportable-video-with-duration-secs';
   const KB = { kind: null, deck: null, anim: null, editingNotes: false, playing: false, raf: 0, t: 0 };
   S.deckList = false;
+  // The size a page says it is shown at: a plain page in <meta name="studio-preview">, a component in its $preview. The page runtime
+  // tells that one too, but not every design system has the runtime, and the left of a wide page was cut off without it.
   function metaPreview() {
     const m = (S.source || '').match(/<meta\s+name=["']studio-preview["']\s+content=["'](\d{2,5})\s*[x×]\s*(\d{2,5})["']/i);
-    return m ? { width: +m[1], height: +m[2] } : null;
+    if (m) return { width: +m[1], height: +m[2] };
+    const p = (allProps() || {}).$preview;
+    return p && +p.width && +p.height ? { width: +p.width, height: +p.height } : null;
   }
   function frameDoc() { try { return frame.contentDocument; } catch (e) { return null; } }
   function animRoot() { const d = frameDoc(); if (!d) return null; const all = [...d.querySelectorAll('[' + VIDEO_ATTR + ']')]; return all.find(e => !e.querySelector('[' + VIDEO_ATTR + ']')) || null; }
@@ -4001,7 +4773,7 @@ html.__studio_text *{cursor:text!important}
       }
     }
     if (KB.kind !== was || KB.kind) renderKindBar();
-    if (!KB.kind) { $('#kindBar').hidden = true; }
+    if (!KB.kind) $('#kindBar').hidden = !notesDirty();   // (what is typed there can still be copied)
   }
   // (KB.deck is reset when a page starts loading, in loadFrame: the deck's first message can arrive before 'load')
   frame.addEventListener('load', () => { setTimeout(detectKind, 60); setTimeout(detectKind, 900); });
@@ -4009,7 +4781,13 @@ html.__studio_text *{cursor:text!important}
     if (e.source !== frame.contentWindow || !e.data || typeof e.data !== 'object') return;
     const d = e.data;
     if (d.type === '__studio_page_errors' && Array.isArray(d.errors)) { S.pageErrors = d.errors; showPageErrors(); }
-    else if (d.type === '__deck_slide') { KB.deck = d; if (KB.kind !== 'deck') KB.kind = 'deck'; if (!KB.editingNotes) renderKindBar(); }
+    else if (d.type === '__deck_slide') {
+      KB.deck = d; KB.kind = 'deck';
+      if (KB.editingNotes && !notesDirty()) notesOf(d);   // the box goes along with the slide; words that are not saved stay with theirs (see readText)
+      renderKindBar();
+      if (S.deckList && KB.stepped) showSlide(d.index);
+      KB.stepped = false;
+    }
     else if (d.type === '__deck_op') deckOp(d.op, d.index);
   });
 
@@ -4019,7 +4797,7 @@ html.__studio_text *{cursor:text!important}
     const b = $('#pageErrors'), list = S.pageErrors || [];
     b.hidden = !list.length;
     if (!list.length) return;
-    b.textContent = '⚠ ' + list.length + ' error' + (list.length === 1 ? '' : 's');
+    b.replaceChildren(ico('warning', 14), list.length + ' error' + (list.length === 1 ? '' : 's'));
   }
   $('#pageErrors').onclick = () => {
     const list = S.pageErrors || [];
@@ -4028,44 +4806,90 @@ html.__studio_text *{cursor:text!important}
       el('pre', { class: 'err-list', text: errorText(list) }),
       el('div', { class: 'row end' },
         el('button', { text: 'Copy', onclick: () => { navigator.clipboard.writeText(errorText(list)); toast('Copied'); } }),
-        el('button', { class: 'primary', text: 'Send to Claude', title: 'Send Claude these errors from the page, with the page', onclick: () => {
+        el('button', { class: 'primary', text: 'Ask Claude to fix these', title: 'Ask Claude to fix these errors; the page goes with them', onclick: () => {
           modalClose();
-          openChat('The page ' + S.path.split('/').pop() + ' shows these errors in the browser. Find the cause and fix them:\n' + errorText(list), { page: true });
-          sendAsk();
+          sendNow('The page ' + S.path.split('/').pop() + ' shows these errors in the browser. Find the cause and fix them:\n' + errorText(list), { page: true });
         } }))));
   };
 
   function renderKindBar() {
     const bar = $('#kindBar');
-    if (!KB.kind || !S.path) { bar.hidden = true; return; }
+    if (!KB.kind || !S.path) { bar.hidden = !(S.path && notesDirty()); return; }
+    const was = $('#kindBar textarea'), at = was && document.activeElement === was ? [was.selectionStart, was.selectionEnd] : null;
     bar.hidden = false;
     bar.innerHTML = '';
     if (KB.kind === 'deck') renderDeckBar(bar); else renderAnimBar(bar);
+    const box = $('#kindBar textarea');
+    if (at && box) { box.focus(); box.setSelectionRange(at[0], at[1]); }   // drawn again while somebody types in it
     applyZoom();
+  }
+  // The slide that the notes in the box are for, by its place in the file (see follow). KB.notesOf: its number now, or -1 if that can't be told
+  function notesOf(d) { KB.notesOf = d.index; KB.notesWere = KB.notesText = d.notes || ''; KB.notesPlace = null; slidePlace(); }
+  function slidePlace() {
+    const src = S.text && S.text.doc === frame.contentDocument ? S.text.src : null, at = src !== null && KB.notesOf >= 0 && (deckSections(src) || [])[KB.notesOf];
+    if (at) KB.notesPlace = { src, s: at.s, e: at.e };
+  }
+  function notesAt(src) {
+    const p = KB.notesPlace, s = p ? follow(p.src, src, p.s, p.e) : -1;
+    return s < 0 ? -1 : (deckSections(src) || []).findIndex(x => x.s === s);
+  }
+  function notesDirty() { return !!KB.editingNotes && KB.notesText !== KB.notesWere; }
+  async function notesLeave() {   // the slide, or the page, is about to change. False when the person stays with the notes
+    if (!notesDirty()) return true;
+    const keep = await askKeep('Save your notes?', 'You changed the speaker notes' + (KB.notesOf < 0 ? '' : ' of slide ' + (KB.notesOf + 1)) + ' and have not saved them.', 'Save');
+    if (keep === null || (keep && !(await saveDeckNotes(KB.notesText)))) return false;
+    KB.editingNotes = false;
+    return true;
+  }
+  // The menu of a slide is drawn by the page, as small as the page is shown here. It gets the size of the studio's own menus.
+  function slideMenu() { const d = frameDoc(), deck = d && d.querySelector('deck-stage'); return deck && deck.shadowRoot ? deck.shadowRoot.querySelector('.menu') : null; }
+  function fitSlideMenu() {
+    const m = slideMenu(), k = 1 / S.scale; if (!m) return;
+    const room = m.parentElement;
+    m.style.transformOrigin = '0 0'; m.style.transform = 'scale(' + k + ')';
+    m.style.left = Math.max(0, Math.min(parseFloat(m.style.left) || 0, room.clientWidth - m.offsetWidth * k - 4)) + 'px';
+    m.style.top = Math.max(0, Math.min(parseFloat(m.style.top) || 0, room.clientHeight - m.offsetHeight * k - 4)) + 'px';
+  }
+  document.addEventListener('pointerdown', () => { const m = slideMenu(); if (m) m.remove(); }, true);
+  // With all slides in view, the one that Previous or Next went to is brought into view (the page itself never scrolls here)
+  function showSlide(i) {
+    const d = frameDoc(), s = d && d.querySelectorAll('deck-stage > section')[i], stage = $('#stage');
+    if (s) stage.scrollTop += frame.getBoundingClientRect().top + s.getBoundingClientRect().top * S.scale - stage.getBoundingClientRect().top - 16;
   }
 
   // ---- decks
   function renderDeckBar(bar) {
     const d = KB.deck || { index: 0, total: 0, notes: '', label: '', skipped: [] };
-    const step = by => { try { frame.contentWindow.postMessage({ type: '__deck_step', by }, '*'); } catch (e) { /* not loaded */ } };
+    const step = async by => {
+      if (!(await notesLeave())) return;
+      KB.stepped = true;
+      try { frame.contentWindow.postMessage({ type: '__deck_step', by }, '*'); } catch (e) { /* not loaded */ }
+    };
+    const layout = async list => { if (S.deckList !== list && await notesLeave()) { S.deckList = list; reloadFrame(); } };
     const skipped = (d.skipped || []).includes(d.index);
     bar.append(el('div', { class: 'kb-row' },
-      el('button', { text: '‹', title: 'Previous slide', onclick: () => step(-1) }),
+      el('button', { class: 'ic-btn bordered', title: 'Previous slide', 'aria-label': 'Previous slide', onclick: () => step(-1) }, ico('left', 14)),
       el('span', { class: 'kb-title', text: d.total ? 'Slide ' + (d.index + 1) + ' of ' + d.total : 'Slides' }),
-      el('button', { text: '›', title: 'Next slide', onclick: () => step(1) }),
+      el('button', { class: 'ic-btn bordered', title: 'Next slide', 'aria-label': 'Next slide', onclick: () => step(1) }, ico('chevron', 14)),
       el('span', { class: 'kb-sub', text: (d.label ? d.label : '') + (skipped ? ' · skipped in Present' : '') }),
       el('div', { class: 'spacer' }),
       el('div', { class: 'seg' },
-        el('button', { text: 'One at a time', class: S.deckList ? '' : 'on', title: 'The deck as it presents: one slide, the rail of thumbnails (R), arrow keys', onclick: () => { if (S.deckList) { S.deckList = false; reloadFrame(); } } }),
-        el('button', { text: 'All slides', class: S.deckList ? 'on' : '', title: 'Every slide stacked at full size', onclick: () => { if (!S.deckList) { S.deckList = true; reloadFrame(); } } })),
-      el('button', { text: KB.editingNotes ? 'Cancel' : 'Edit notes', title: 'The speaker notes of this slide (what the presenter says)', onclick: () => { KB.editingNotes = !KB.editingNotes; renderKindBar(); } }),
+        el('button', { text: 'One at a time', class: S.deckList ? '' : 'on', title: 'The deck as it presents: one slide, the rail of thumbnails (R), arrow keys', onclick: () => layout(false) }),
+        el('button', { text: 'All slides', class: S.deckList ? 'on' : '', title: 'Every slide stacked at full size', onclick: () => layout(true) })),
+      el('button', { text: KB.editingNotes ? 'Cancel' : 'Edit notes', title: 'The speaker notes of this slide (what the presenter says)', onclick: () => {
+        KB.editingNotes = !KB.editingNotes; notesOf(d); renderKindBar();
+        const box = $('#kindBar textarea'); if (box) box.focus();
+      } }),
       el('button', { text: 'Presenter view', title: 'A window with the current and next slide, the notes and a timer, in step with Present', onclick: openPresenter })));
     if (KB.editingNotes) {
-      const ta = el('textarea', { placeholder: 'What the presenter says on this slide, written out in full.' });
-      ta.value = d.notes || '';
+      const of = KB.notesOf, ta = el('textarea', { placeholder: 'What the presenter says on this slide, written out in full.', 'aria-label': of < 0 ? 'Speaker notes' : 'Speaker notes of slide ' + (of + 1), oninput: () => { KB.notesText = ta.value; } });
+      ta.value = KB.notesText;
+      if (of !== d.index) bar.append(el('p', { class: 'small kb-of', text: of < 0 ? 'The slide that these notes are for was changed or moved meanwhile. They are not saved.' : 'These are the notes of slide ' + (of + 1) + '. They are not saved yet.' }));
       bar.append(ta, el('div', { class: 'row end', style: { marginTop: '6px' } },
-        el('button', { class: 'primary', text: 'Save notes', onclick: () => saveDeckNotes(d.index, ta.value) })));
-      setTimeout(() => ta.focus(), 0);
+        el('button', { class: 'primary', text: 'Save notes', onclick: async () => {
+          if (!(await saveDeckNotes(ta.value))) return;
+          KB.editingNotes = false; renderKindBar(); toast('Notes saved');
+        } })));
     } else {
       bar.append(el('div', { class: 'kb-notes' + (d.notes ? '' : ' kb-none'), text: d.notes || 'No speaker notes on this slide. Edit notes to add them, or ask Claude to write them.' }));
     }
@@ -4109,26 +4933,31 @@ html.__studio_text *{cursor:text!important}
     const cur = await api('file?' + qs({ project, path }));
     const out = mutate(cur.content);
     if (out == null || out === cur.content) return null;
-    const r = await api('file', { project, path, content: out, label, baseMtime: cur.mtime });
+    const r = await api('file', { project, path, content: out, label: typeof label === 'function' ? label() : label, baseMtime: cur.mtime });
     if (S.project === project && S.path === path) { S.mtime = String(r.mtime); S.source = out; renderCode(); if (S.rightTab === 'history') renderHistory(); }
     return r;
   }
   function deckSlideTo(n) { try { frame.contentWindow.sessionStorage.setItem('deck-stage:' + frame.contentWindow.location.pathname, String(n)); } catch (e) { /* ignore */ } }
-  async function saveDeckNotes(index, text) {
+  async function saveDeckNotes(text) {
+    let index = KB.notesOf;
     try {
       await saveSource(S.project, S.path, src => {
+        index = notesAt(src);
         const secs = deckSections(src);
         const s = secs && secs[index];
-        if (!s) throw new Error('that slide was not found in the source');
+        if (!s) throw new Error('the slide they are for was changed or taken away meanwhile. They are still in the box, so you can copy them');
         const tag = src.slice(s.s, s.openE);
         return src.slice(0, s.s) + setAttr(tag, 'data-speaker-notes', text.trim() ? text.trim() : null) + src.slice(s.openE);
-      }, 'Speaker notes, slide ' + (index + 1));
-      KB.editingNotes = false; deckSlideTo(index); reloadFrame(); toast('Notes saved');
-    } catch (e) { toast('The notes were not saved: ' + e.message, true); }
+      }, () => 'Speaker notes, slide ' + (index + 1));
+      const live = frameDoc() && frameDoc().querySelectorAll('deck-stage > section')[index];   // and in the page that is open: it stays where it is
+      if (live && text.trim()) live.setAttribute('data-speaker-notes', text.trim()); else if (live) live.removeAttribute('data-speaker-notes');
+      if (KB.deck && KB.deck.index === index) KB.deck.notes = text.trim();
+      return true;
+    } catch (e) { toast('The notes were not saved: ' + e.message, true); return false; }
   }
   async function deckOp(op, index) {
     const names = { duplicate: 'Duplicate slide', up: 'Move slide earlier', down: 'Move slide later', skip: 'Skip or include slide', delete: 'Delete slide' };
-    if (!names[op]) return;
+    if (!names[op] || !(await notesLeave())) return;
     if (op === 'delete' && !(await askConfirm('Delete slide', 'Delete slide ' + (index + 1) + '? History keeps the version before.', 'Delete'))) return;
     let goTo = index;
     try {
@@ -4232,12 +5061,13 @@ html.__studio_text *{cursor:text!important}
       if (a.editable) sc.oncontextmenu = e => {
         e.preventDefault(); e.stopPropagation();
         $$('.menu.floating').forEach(m => m.remove());
-        const m = el('div', { class: 'menu floating', style: { position: 'fixed', left: e.clientX + 'px', top: (e.clientY - 150) + 'px' } },
+        const m = el('div', { class: 'menu floating', style: { position: 'fixed' } },
           el('button', { text: 'Double speed (halves this scene\'s length)', onclick: () => { m.remove(); setSceneLength(i, Math.max(0.2, s.play / 2)); } }),
           el('button', { text: 'Half speed (doubles this scene\'s length)', onclick: () => { m.remove(); setSceneLength(i, Math.min(60, s.play * 2)); } }),
           el('button', { text: 'Written length (' + s.dur + ' s)', disabled: Math.abs(s.play - s.dur) < 0.005, onclick: () => { m.remove(); setSceneLength(i, s.dur); } }),
-          el('button', { text: 'Ask Claude to change this scene…', onclick: () => { m.remove(); openChat('In the animation, change the "' + s.label + '" scene (' + s.play.toFixed(1) + ' s): ', { replace: true }); } }));
+          el('button', { text: 'Ask Claude to change this scene…', onclick: () => { m.remove(); openChat('In the animation, change the "' + s.label + '" scene (' + s.play.toFixed(1) + ' s): '); } }));
         document.body.append(m);
+        placeMenu(m, { x: e.clientX, y: e.clientY }, { gap: 4 });
         setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
       };
       if (a.editable) sc.ondblclick = async e => {
@@ -4256,7 +5086,19 @@ html.__studio_text *{cursor:text!important}
     });
     tl.append(el('div', { class: 'ph' }));
     const scrub = e => { const r = tl.getBoundingClientRect(); stopTimeline(); seekAnim((e.clientX - r.left) / r.width * a.total); };
-    tl.addEventListener('pointerdown', e => { if (e.target.classList.contains('grip')) return; tl.setPointerCapture(e.pointerId); scrub(e); tl.onpointermove = scrub; });
+    tl.addEventListener('pointerdown', e => {
+      if (e.target.classList.contains('grip')) return;
+      const from = e.clientX;
+      scrub(e);
+      tl.onpointermove = ev => {
+        if (!ev.buttons) { tl.onpointermove = null; return; }
+        if (!tl.hasPointerCapture(ev.pointerId)) {   // taken only for a drag: with it, a double click on a scene reached the line and not the scene
+          if (Math.abs(ev.clientX - from) < 4) return;
+          tl.setPointerCapture(ev.pointerId);
+        }
+        scrub(ev);
+      };
+    });
     tl.addEventListener('pointerup', () => { tl.onpointermove = null; });
     bar.append(tl);
     paintPlayhead();
@@ -4315,14 +5157,17 @@ html.__studio_text *{cursor:text!important}
     }
     const screen = sizes.length && sizes.every(z => SCREEN_SIZES.test(z) || +z.split('x')[0] >= 1000);
     let scale = screen ? 1 : 2;
+    const top = !sizes.length;   // a page that is not made of sheets (a website): its picture is the top of it, of the size NO_PAGES in studio_render.py
+    if (top) sizes = ['1200x1600'];
     const first = sizes[0] ? sizes[0].split('x').map(Number) : null;
     const px = f => first ? ' · ' + first[0] * f + ' × ' + first[1] * f + ' px' + (new Set(sizes).size > 1 ? ' for the first page' : sizes.length > 1 ? ' each' : '') : '';
     const opt = (v, title, note) => el('label', { class: 'vx-opt' },
       el('input', { type: 'radio', name: 'pngs', checked: v === scale, onchange: () => { scale = v; } }),
       el('div', {}, el('b', { text: title }), el('small', { text: note + px(v) })));
     modalOpen('PNG images', el('div', {},
-      el('p', { class: 'small muted', text: (sizes.length ? sizes.length + (deck ? (sizes.length === 1 ? ' slide' : ' slides') : (sizes.length === 1 ? ' page' : ' pages')) : 'The whole page') + ', one PNG each, in a ZIP.' }),
-      opt(1, 'Exact size (1×)', 'One pixel per design pixel: what social posts and screens are made at'),
+      el('p', { class: 'small muted', text: top ? 'Only the top of this page, ' + first.join(' × ') + ' px, as one PNG in a ZIP. The PDF has the whole page.'
+        : sizes.length + (deck ? (sizes.length === 1 ? ' slide' : ' slides') : (sizes.length === 1 ? ' page' : ' pages')) + ', one PNG each, in a ZIP.' }),
+      opt(1, 'Exact size (1×)', 'One pixel per page pixel: what social posts and screens are made at'),
       opt(2, 'Sharp (2×)', 'For print at home and for retina screens'),
       opt(3, 'Extra sharp (3×)', 'For print shops; larger files'),
       el('div', { class: 'row end' }, el('button', { text: 'Cancel', onclick: modalClose }),
@@ -4563,6 +5408,7 @@ html.__studio_text *{cursor:text!important}
   };
 
   // ------------------------------------------------------------ start
+  if (!window.missed || !window.missed.now) try { sessionStorage.removeItem('studio.missed'); } catch (e) { /* nothing is kept here */ }   // (index.html counts there how often a file did not come)
   setMode('interact');
   loadEngine();
   route();

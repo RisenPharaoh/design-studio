@@ -9,11 +9,11 @@
 <link rel="stylesheet" href="{base}colors_and_type.css">
 <style>
   watercolor-painting:not(:defined) { visibility: hidden; }
-  html, body { margin: 0; background: #eceae3; }
+  html, body { margin: 0; background: #e2e6eb; }
   * { box-sizing: border-box; }
   .wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 48px 0; }
   watercolor-painting { box-shadow: 0 18px 50px rgba(64,64,65,0.16); }
-  .legal { font-family: var(--font-sans); font-size: 13px; color: var(--gray-medium); }
+  .legal { font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--gray-medium, #6b6b6b); }
   @media print { .wrap { padding: 0; } watercolor-painting { box-shadow: none; } .legal { display: none; } }
 </style>
 </head>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- @template name="Event poster" description="A bold poster for a village event" -->
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Fair poster</title>
+<meta name="studio-preview" content="816x1056">
+<link rel="stylesheet" href="../../colors_and_type.css">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{width:816px;height:1056px;overflow:hidden;font-family:var(--font-sans);color:var(--ink);background:#FFF8E8}
+.page{position:relative;width:816px;height:1056px;overflow:hidden;background:#FFF8E8}
+.title{position:absolute;left:62px;top:150px;font:700 132px/0.88 var(--font-display);color:var(--green);letter-spacing:-3px}
+.kick{position:absolute;z-index:1;left:66px;top:128px;font:700 17px/1 var(--font-sans);letter-spacing:.32em;color:var(--berry)}
+.sticker{position:absolute;right:58px;top:180px;width:150px;height:150px;border-radius:50%;background:var(--sun);transform:rotate(10deg);display:flex;align-items:center;justify-content:center;text-align:center;font:700 25px/1.05 var(--font-display);color:var(--ink);box-shadow:5px 5px 0 var(--ink)}
+.when{position:absolute;left:66px;top:470px;width:684px;padding:26px 30px;background:var(--green);color:#fff;border-radius:6px}
+.when b{display:block;font:700 62px/1 var(--font-display)}
+.when span{display:block;margin-top:10px;font:600 25px/1.3 var(--font-sans)}
+.cards{position:absolute;left:66px;top:690px;width:684px;display:flex;gap:18px}
+.card{flex:1;padding:18px 16px 20px;background:#fff;border:2px solid var(--ink);border-radius:6px;text-align:center;box-shadow:5px 5px 0 var(--sun)}
+.card svg{display:block;margin:0 auto 10px}
+.card b{display:block;font:700 22px/1.15 var(--font-display)}
+.card i{display:block;margin-top:6px;font:400 16px/1.35 var(--font-sans);font-style:normal;color:#4A5A54}
+.foot{position:absolute;left:0;right:0;bottom:0;height:118px;background:var(--ink);color:#FFF8E8;display:flex;align-items:center;justify-content:center;gap:34px;font:600 21px/1 var(--font-sans)}
+.foot i{font-style:normal;color:var(--sun)}
+</style>
+</head>
+<body>
+<div class="page">
+<svg class="bunting" viewBox="0 0 816 150" width="816" height="150" style="position:absolute;left:0;top:0"><path d="M-10 8 Q408 116 826 8" fill="none" stroke="var(--ink)" stroke-width="2.5"/><path d="M15.0 17.4 l26 0 l-13 44 z" fill="var(--green)" transform="rotate(-4.5 28.0 17.4)"/><path d="M91.0 33.4 l26 0 l-13 44 z" fill="var(--sun)" transform="rotate(-3.6 104.0 33.4)"/><path d="M167.0 45.9 l26 0 l-13 44 z" fill="var(--berry)" transform="rotate(-2.7 180.0 45.9)"/><path d="M243.0 54.9 l26 0 l-13 44 z" fill="var(--sky)" transform="rotate(-1.8 256.0 54.9)"/><path d="M319.0 60.2 l26 0 l-13 44 z" fill="var(--green)" transform="rotate(-0.9 332.0 60.2)"/><path d="M395.0 62.0 l26 0 l-13 44 z" fill="var(--sun)" transform="rotate(0.0 408.0 62.0)"/><path d="M471.0 60.2 l26 0 l-13 44 z" fill="var(--berry)" transform="rotate(0.9 484.0 60.2)"/><path d="M547.0 54.9 l26 0 l-13 44 z" fill="var(--sky)" transform="rotate(1.8 560.0 54.9)"/><path d="M623.0 45.9 l26 0 l-13 44 z" fill="var(--green)" transform="rotate(2.7 636.0 45.9)"/><path d="M699.0 33.4 l26 0 l-13 44 z" fill="var(--sun)" transform="rotate(3.6 712.0 33.4)"/><path d="M775.0 17.4 l26 0 l-13 44 z" fill="var(--berry)" transform="rotate(4.5 788.0 17.4)"/></svg>
+<div class="kick">THE 48TH</div>
+<div class="title">Village<br>Fair</div>
+<div class="sticker">Free<br>entry!</div>
+<div class="when"><b>Saturday, June 14</b><span>11 am to 4 pm &middot; on the green and in the school hall</span></div>
+<div class="cards">
+<div class="card">
+<svg width="74" height="74" viewBox="0 0 74 74"><rect x="12" y="34" width="50" height="26" rx="3" fill="var(--berry)"/><rect x="12" y="34" width="50" height="9" fill="#fff" opacity=".85"/><rect x="35" y="16" width="4" height="18" fill="var(--ink)"/><path d="M37 8 q6 8 0 12 q-6 -4 0 -12z" fill="var(--sun)"/></svg><b>Cakes and jam</b><i>Over thirty stalls, from plants to pies</i></div>
+<div class="card">
+<svg width="74" height="74" viewBox="0 0 74 74"><circle cx="16" cy="38" r="9" fill="var(--green)"/><circle cx="58" cy="38" r="9" fill="var(--sky)"/><path d="M25 38 H49" stroke="var(--ink)" stroke-width="5" stroke-dasharray="7 4"/><path d="M37 28 v20" stroke="var(--berry)" stroke-width="5"/></svg><b>Tug of war</b><i>Teams of eight, at two o'clock</i></div>
+<div class="card">
+<svg width="74" height="74" viewBox="0 0 74 74"><circle cx="26" cy="54" r="10" fill="var(--green)"/><circle cx="52" cy="48" r="10" fill="var(--green)"/><path d="M35 54 V16 L61 10 V48" fill="none" stroke="var(--ink)" stroke-width="5"/></svg><b>Live music</b><i>The village band, all afternoon</i></div></div>
+<div class="foot"><span>Bring a chair</span><i>&bull;</i><span>Dogs on leashes</span><i>&bull;</i><span>Parking behind the hall</span></div></div>
+</body>
+</html>

@@ -1,0 +1,23 @@
+/* Community Kit: the names that pages use. Change a value here and every page follows. */
+:root {
+  --paper: #FFFDF8;
+  --ink: #25332E;
+  --green: #2E7D5B;
+  --sun: #F4B63F;
+  --berry: #B8325A;
+  --sky: #2F7FA6;
+  --cream: #F7F0DF;
+  --font-display: Georgia, serif;
+  --font-sans: "Segoe UI", system-ui, Arial, sans-serif;
+
+  /* the names that the studio's formats look for */
+  --brand: #2E7D5B;
+  --accent: #F4B63F;
+  --accent-50: #FDF3DC;
+  --accent-300: #F8CF7E;
+  --gray-dark: #25332E;
+  --gray-medium: #4A5A54;
+  --gray-border: #D8D2C2;
+  --ecru: #F7F0DF;
+  --ecru-soft: #FBF7EC;
+}

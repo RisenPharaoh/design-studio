@@ -8,9 +8,9 @@ change it, edit text in place, comments, the Tweaks panel from each page's
 props, version history and undo, code view, brand check, print to PDF and
 exports. AI edits go through one of five engines (see studio_ai.py).
 
-Run:   py -3.12 studio.py            (then open http://127.0.0.1:8765)
-       py -3.12 studio.py --open     (opens the browser too)
-Import a Claude Design export:  py -3.12 studio.py --import "C:\\path\\Claude Design projects.zip"
+Run:   py -3 studio.py            (then open http://127.0.0.1:8765)
+       py -3 studio.py --open     (opens the browser too)
+Import a Claude Design export:  py -3 studio.py --import "C:\\path\\Claude Design projects.zip"
 
 Python 3.10+, standard library only. Listens on 127.0.0.1 only, unless phone access is on.
 """
@@ -282,7 +282,7 @@ def list_projects():
         mf = d / STUDIO_DIR / "project.json"
         if mf.exists():
             try:
-                meta = json.loads(mf.read_text(encoding="utf-8"))
+                meta = studio_text.read_json(mf)
             except ValueError:
                 meta = {}
         if not isinstance(meta, dict):
@@ -312,7 +312,7 @@ def list_projects():
             "mainThumb": bool(main_rel) and (d / STUDIO_DIR / "thumbs" / (main_rel + ".png")).is_file(),
             "id": d.name,
             "title": str(meta.get("title") or "") or re.sub(r"\s+[0-9a-f]{8}-[0-9a-f]{4}$", "", d.name),
-            "pages": len(pages),
+            "pages": sum("_ds" not in p.relative_to(d).parts for p in pages),   # its own: not the cards in its copy of the design system
             "thumbnail": thumb,
             "isDesignSystem": (d / "_ds_manifest.json").exists(),
             # Organizing: a home-page group (a design system is always in "Design system") and an archive flag;
@@ -359,13 +359,7 @@ def history_dir(project, rel):
 
 
 def history_index(project, rel):
-    f = history_dir(project, rel) / "index.json"
-    if f.exists():
-        try:
-            return json.loads(f.read_text(encoding="utf-8"))
-        except ValueError:
-            return []
-    return []
+    return load_json(history_dir(project, rel) / "index.json", [])
 
 
 def snapshot(project, rel, label, kind=None):
@@ -494,7 +488,9 @@ def restore(project, rel, vid):
     with _lock:
         if p.is_file() and p.read_bytes() == data:
             return {"mtime": str(mtime_of(p)), "unchanged": True}
-        snapshot(project, rel, "Before: restore " + vid)
+        was = next((v.get("label") for v in history_index(project, rel) if v.get("id") == vid), "") or ""
+        was = re.sub(r"^(Before[^:]*|Redo): *", "", was)[:60]   # what the person sees in History, not the version's number
+        snapshot(project, rel, 'Before: restore "%s"' % was if was else "Before: restore an earlier version")
         write_bytes(p, data)
     after_change(project, rel)
     return {"mtime": str(mtime_of(p))}
@@ -559,8 +555,8 @@ def duplicate(project, rel, new_rel=None):
     src = safe_path(project, rel)
     if not new_rel:
         stem, suffix = src.name, ""
-        m = re.match(r"^(.*?)((?:\.dc)?\.html?)$", src.name)
-        if m:
+        m = None if src.is_dir() else re.match(r"^(.+?)((?:\.dc)?\.html?|\.[A-Za-z0-9]{1,10})$", src.name)
+        if m:   # "photo-v2.png", not "photo.png-v2", which is no picture any more
             stem, suffix = m.group(1), m.group(2)
         n = 2
         while True:
@@ -698,15 +694,10 @@ def write_editmode(project, rel, edits):
 # ---------------------------------------------------------------- comments and requests
 
 def load_json(path, default):
-    for i in range(20):
-        try:
-            return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
-        except ValueError:
-            return default
-        except PermissionError:   # on Windows for a moment, while another thread puts a new one in its place (replace_file)
-            if i == 19:
-                raise
-            time.sleep(0.05)
+    try:
+        return studio_text.read_json(path) if path.exists() else default
+    except ValueError:
+        return default
 
 
 def save_json(path, data):
@@ -757,8 +748,9 @@ def manifest(project):
             base = "" if base == "." else base + "/"
             cards = []
             for c in data.get("cards", []):
-                if c.get("path"):
-                    cards.append({**c, "path": base + c["path"].lstrip("./")})
+                at = base + (c.get("path") or "").lstrip("./")
+                if c.get("path") and (root / at).is_file():   # (a project from before has no copy of them)
+                    cards.append({**c, "path": at})
             templates = []
             # Claude Design's .dc.html templates, and plain .html ones (3D, animation) that carry an @template line
             for t in sorted(root.glob(base + "templates/*/*.html")):
@@ -1187,7 +1179,7 @@ def export_pptx(project, rel, editable=False, fonts="brand"):
 
 
 def export_handoff(project, rel):
-    """A package for building the design in code (Claude Design's "Handoff to Claude Code"): the page and the
+    """A package for building the design in code ("Package for developers"): the page and the
     project's assets as they are, a picture of each page, and HANDOFF.md, which tells Claude Code (or a developer)
     what the design is, its pages and sizes, its colour tokens and fonts, the components it uses and its notes."""
     import io
@@ -1219,7 +1211,8 @@ def export_handoff(project, rel):
             paper, _ = studio_render.paper_of(pg["w"], pg["h"])
             lines.append("- Page %d: %d × %d px%s · `screens/%s %02d.png`" % (i, pg["w"], pg["h"], " (%s)" % paper if paper else "", stem, i))
         if not info.get("pages"):
-            lines.append("- One scrolling page; see `screens/`.")
+            long = (info.get("high") or 1e9) > studio_render.NO_PAGES[1]
+            lines.append("- One scrolling page. `screens/` shows only its top, %d × %d px; open the HTML file for the rest." % studio_render.NO_PAGES if long else "- One scrolling page; see `screens/`.")
         if tokens:
             lines += ["", "## Design tokens (CSS custom properties)", "", "| Token | Value |", "|---|---|"]
             seen = set()
@@ -1268,7 +1261,7 @@ def export_png(project, rel, scale=1.0):
     return buf.getvalue()
 
 
-# ---------------------------------------------------------------- review states (as in Claude Design's Design System tab)
+# ---------------------------------------------------------------- review states (approved, needs review, changes requested)
 
 REVIEW_STATES = ("approved", "needs-review", "changes-requested")
 
@@ -1292,6 +1285,8 @@ def set_review(project, rel, status, note=""):
 
 DS_FILES = ("colors_and_type.css", "styles.css", "watercolor.css", "_ds_bundle.js", "_ds_manifest.json",
             "_adherence.oxlintrc.json", "README.md", "CLAUDE.md", "SKILL.md") + studio_brand.DS_FILES
+DS_FOLDERS = ("fonts", "assets/logos", "assets/watercolor", "components", "preview")   # components: a system's shared scripts (3D look,
+#   motion kit); preview: the pages behind the cards of the Design system tab
 
 
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {"COM%d" % i for i in range(1, 10)} | {"LPT%d" % i for i in range(1, 10)}
@@ -1343,7 +1338,7 @@ def new_project(name, ds_project, starter=True, kind=None):
     for f in DS_FILES:
         if (ds_root / f).is_file():
             shutil.copy2(ds_root / f, target / f)
-    for d in ("fonts", "assets/logos", "assets/watercolor", "components"):   # components: a system's shared scripts (3D look, motion kit)
+    for d in DS_FOLDERS:
         if (ds_root / d).is_dir():
             shutil.copytree(ds_root / d, target / d)
     sup = _newest_support(ds_root)
@@ -1353,14 +1348,14 @@ def new_project(name, ds_project, starter=True, kind=None):
     if studio_kinds.get(kind):
         page, text = studio_kinds.starter(kind, STARTER_PAGE, ds_root)
         text = text.replace("{base}", "_ds/%s/" % slug)
-        write_text(dest / page, text)
-        studio_kinds.copy_components(kind, dest)
         _fill_ds(ds_root, target, text, "_ds/%s/" % slug)   # files a system's own starter links to (a shared script)
+        write_text(dest / page, _linked(text, "_ds/%s/" % slug, target, dest))
+        studio_kinds.copy_components(kind, dest)
     elif starter is not False:
         page = "New page.dc.html"
         text = studio_kinds.letter_page(STARTER_PAGE, ds_root).replace("{base}", "_ds/%s/" % slug)
-        write_text(dest / page, text)
         _fill_ds(ds_root, target, text, "_ds/%s/" % slug)
+        write_text(dest / page, _linked(text, "_ds/%s/" % slug, target, dest))
     save_json(dest / STUDIO_DIR / "project.json", {"title": name, "designSystem": ds_project, "created": time.time()})
     if page:
         after_change(name, page)   # its picture is made in the background, so the lists do not show an empty box
@@ -1417,7 +1412,7 @@ def delete_project(project):
     return {"trashed": str(dest)}
 
 
-# ---------------------------------------------------------------- new designs (Claude Design's template picker)
+# ---------------------------------------------------------------- new pages (the template picker)
 
 def _slug(name):
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
@@ -1552,7 +1547,7 @@ def live_sections(project, meta):
 
 def update_project_meta(project, title=None, group=None, archived=None, favorite=None, viewed=None):
     """The project's display title, home-page group, archive and favorite flags, and when it was last opened
-    (viewed: true stamps now; the home page sorts by it, as Claude Design's "Last viewed"). The folder is never renamed."""
+    (viewed: true stamps now; the home page sorts by it, "Last opened"). The folder is never renamed."""
     title, group, archived = _text_or_none(title, "name"), _text_or_none(group, "group"), _flag(archived)
     favorite, viewed = _flag(favorite, "favorite"), _flag(viewed, "viewed")
     if group is not None and re.sub(r"\s+", " ", group).strip().lower() in RESERVED_GROUPS:
@@ -1686,13 +1681,22 @@ def _fill_ds(ds_root, target, text, base):
         if src.is_file() and not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-    for d in ("fonts", "assets/logos", "assets/watercolor", "components"):   # components: a system's shared scripts (3D look, motion kit)
+    for d in DS_FOLDERS:
         if (ds_root / d).is_dir():
             for src in (ds_root / d).rglob("*"):
                 dst = target / src.relative_to(ds_root)
                 if src.is_file() and not dst.exists():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
+
+
+def _linked(text, base, folder, beside):
+    """A starting page without its links to files that are not there: style sheets that the design system does not have (watercolor.css,
+    for most), and the page runtime (support.js, to lie in the folder beside) when no design system here came with one. The browser
+    would ask for them, and the new page would open with an error."""
+    link = r'[ \t]*<link rel="stylesheet" href="%s([\w./-]+)">\n?' % re.escape(base)
+    text = re.sub(link, lambda m: m.group(0) if (folder / m.group(1)).is_file() else "", text)
+    return text if (beside / "support.js").is_file() else re.sub(r'[ \t]*<script src="\./support\.js"></script>\n?', "", text)
 
 
 def new_design(project, name, from_ds=None, from_path=None, kind=None):
@@ -1755,6 +1759,8 @@ def new_design(project, name, from_ds=None, from_path=None, kind=None):
             raise StudioError("A page with that name already exists.")
         if ds:
             _fill_ds(project_root(ds), root / "_ds" / folder, text, base)
+    if not from_path:
+        text = _linked(text, "../../" if in_ds else base, root if in_ds else root / "_ds" / folder, dest.parent)
     write_text(dest, text)
     if not from_path and studio_kinds.get(kind):
         studio_kinds.copy_components(kind, dest.parent)
@@ -1910,6 +1916,43 @@ def import_zip(zip_path):
     return r
 
 
+SAMPLES, SAMPLE_KIT = ROOT / "examples" / "sample", "Community Kit"
+SAMPLE_FIRST = "Fair poster.html"   # unpacked last: a project's newest page is its picture, and the first in its list
+
+
+def import_sample():
+    """The first screen's "Try it with a sample": the made-up projects of examples/sample, brought in like any ZIP. They lie there
+    without what the program has already: the studio's components, and the copy of its design system that a project carries."""
+    import tempfile
+    import studio_kinds
+    if not SAMPLES.is_dir():
+        raise StudioError("This copy of the studio has no sample projects.")
+    names = [d.name for d in sorted(SAMPLES.iterdir()) if d.is_dir()]
+    parts = {}
+    for name in names:
+        for f in sorted((p for p in (SAMPLES / name).rglob("*") if p.is_file()), key=lambda p: (p.name == SAMPLE_FIRST, p.as_posix())):
+            rel, data = f.relative_to(SAMPLES / name).as_posix(), f.read_bytes()
+            parts["%s/project/%s" % (name, rel)] = data
+            if name == SAMPLE_KIT and (rel in DS_FILES or rel.startswith(tuple(d + "/" for d in DS_FOLDERS))):
+                parts.update({"%s/project/_ds/%s/%s" % (n, _slug(name), rel): data for n in names if n != name})
+            if f.suffix == ".html":
+                parts.update({"%s/project/%s" % (name, c.name): c.read_bytes() for c in studio_kinds.COMPONENTS.glob("*.js") if c.name.encode() in data})
+    with tempfile.TemporaryDirectory(prefix="ds-sample-") as tmp:
+        zp = Path(tmp) / "Sample.zip"
+        with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in parts.items():
+                z.writestr(name, data)
+        return import_zip(str(zp))
+
+
+def picture_all(project):
+    """Begin with a new picture of each page of a project (not of print copies, or the cards in its copy of the design system)."""
+    import studio_render
+    pages = [f["path"] for f in tree(project) if re.search(r"\.html?$", f["path"], re.I) and not f["path"].startswith("_ds/")
+             and not re.search(r"-print-[0-9a-z]{6,7}\.dc\.html$", f["path"])]
+    return studio_render.thumbnails_all(SETTINGS, SETTINGS["_port"], project_root(project), project, pages)
+
+
 def import_report(r):
     """What an import did, in words, for the home page and the command line."""
     lines = (("Imported", r["added"] or ["nothing"]),
@@ -1932,7 +1975,7 @@ PHONE_FILE = ROOT / "studio-phone.json"
 PHONE_COOKIE = "studio_phone"
 PHONE_CODE_LIFE = 600
 PHONE_REFUSED = {"settings", "openwin", "claude-signin", "shutdown", "import", "report",   # POST routes a phone may not use
-                 "codex-signin", "engine/key", "engine/test", "engine/start"}
+                 "codex-signin", "engine/key", "engine/test", "engine/start", "sample"}
 PHONE = {"server": None, "codes": {}, "misses": 0, "state": None}
 _CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L: easy to read off a screen and type
 
@@ -2088,17 +2131,29 @@ def phone_action(api, b):
 
 PHONE_LOCK_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Design Studio</title>
-<style>body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#faf9f5;color:#1f1e1a}
-main{max-width:420px;margin:12vh auto;padding:0 24px}h1{font-size:24px;margin:0 0 12px}p{color:#5c5a52}
-form{display:flex;gap:8px;margin-top:20px}input{flex:1;min-width:0;font:600 20px/1 ui-monospace,Consolas,monospace;letter-spacing:.12em;
-text-transform:uppercase;padding:12px;border:1px solid #c9c5b9;border-radius:10px;background:#fff}
-button{font:600 16px system-ui,sans-serif;padding:0 18px;border:0;border-radius:10px;background:#d97757;color:#fff}
-.err{color:#a63244;font-weight:600}</style></head><body><main>
+<style>:root{--table:#E2E6EB;--sheet:#FFFFFF;--ink:#11161C;--ink-2:#404A57;--rule:#C5CCD5;--edge:#748090;--mark:#B8115B;--on-mark:#FFFFFF;--cyan:#0B6E99;--err:#B02A0F;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--table:#0C1014;--sheet:#1A212A;--ink:#E8ECF1;--ink-2:#B3BDC9;--rule:#27303B;--edge:#6B7788;--mark:#FF77AE;--on-mark:#1B0711;--cyan:#3FD0E8;--err:#FF4D4D;color-scheme:dark}}
+body{margin:0;min-height:100vh;background:var(--table);color:var(--ink);font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif}
+main{max-width:440px;margin:0 auto;padding:36px 24px}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:26px;font:600 14px/1 Bahnschrift,"Segoe UI",sans-serif;letter-spacing:.14em;text-transform:uppercase}
+.brand svg{color:var(--mark)}
+.sheet{padding:22px 20px 24px;background:var(--sheet);box-shadow:0 0 0 1px var(--edge),4px 4px 0 var(--rule)}
+h1{margin:0 0 12px;font:600 26px/1.15 Bahnschrift,"Segoe UI",sans-serif}
+p{margin:0 0 12px;color:var(--ink-2);overflow-wrap:anywhere}
+a{color:var(--cyan)}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+form{display:flex;gap:8px;margin-top:20px}
+input{flex:1;min-width:0;height:48px;padding:0 12px;border:1px solid var(--edge);border-radius:2px;background:var(--sheet);color:var(--ink);font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase}
+button{height:48px;padding:0 22px;border:1px solid var(--mark);border-radius:2px;background:var(--mark);color:var(--on-mark);font:600 16px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+input::placeholder{color:var(--ink-2);opacity:1}
+.err{color:var(--err);font-weight:600}</style></head><body><main>
+<div class="brand"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="6.2"/><path d="M12 1.5v21M1.5 12h21"/></svg>Design Studio</div>
+<div class="sheet">
 <h1>Open Design Studio on this phone</h1>
 <p>On the PC, open Design Studio and press <b>Phone</b>. Scan its code with this phone's camera, or type the code here.</p>
 %s<form action="/pair" method="get"><input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false"
 maxlength="12" placeholder="CODE" aria-label="Pairing code" required><button>Open</button></form>
-</main></body></html>"""
+</div></main></body></html>"""
 
 
 # ---------------------------------------------------------------- pages while they are pictured
@@ -2134,10 +2189,23 @@ def page_top(text):
 # viewer says nothing of the click), and so can another website's script. A click here opens the address.
 LINK_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Design Studio</title>
-<style>body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#fff;color:#222}
-main{max-width:560px;margin:12vh auto;padding:0 24px}h1{font-size:24px;margin:0 0 12px}p{overflow-wrap:anywhere}</style></head><body><main>
+<style>:root{--table:#E2E6EB;--sheet:#FFFFFF;--ink:#11161C;--ink-2:#404A57;--rule:#C5CCD5;--edge:#748090;--mark:#B8115B;--on-mark:#FFFFFF;--cyan:#0B6E99;--err:#B02A0F;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--table:#0C1014;--sheet:#1A212A;--ink:#E8ECF1;--ink-2:#B3BDC9;--rule:#27303B;--edge:#6B7788;--mark:#FF77AE;--on-mark:#1B0711;--cyan:#3FD0E8;--err:#FF4D4D;color-scheme:dark}}
+body{margin:0;min-height:100vh;background:var(--table);color:var(--ink);font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif}
+main{max-width:600px;margin:0 auto;padding:36px 24px}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:26px;font:600 14px/1 Bahnschrift,"Segoe UI",sans-serif;letter-spacing:.14em;text-transform:uppercase}
+.brand svg{color:var(--mark)}
+.sheet{padding:22px 20px 24px;background:var(--sheet);box-shadow:0 0 0 1px var(--edge),4px 4px 0 var(--rule)}
+h1{margin:0 0 12px;font:600 26px/1.15 Bahnschrift,"Segoe UI",sans-serif}
+p{margin:0 0 12px;color:var(--ink-2);overflow-wrap:anywhere}
+a{color:var(--cyan)}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+a{font-family:"Cascadia Mono",Consolas,ui-monospace,monospace;font-size:15px}</style></head><body><main>
+<div class="brand"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="6.2"/><path d="M12 1.5v21M1.5 12h21"/></svg>Design Studio</div>
+<div class="sheet">
 <h1>Open this in Design Studio?</h1>
-<p>A link leads to <a href="%s">%s</a></p></main>
+<p>A link leads to <a href="%s">%s</a></p>
+</div></main>
 <script>const a = document.links[0]; a.href += location.hash; a.append(location.hash); a.onclick = () => history.replaceState(null, "", "?")</script>
 </body></html>"""   # the browser keeps what follows a # to itself, and without the replaceState a click would only move within this page
 
@@ -2359,10 +2427,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise StudioError("not served", 403)
             q = parse_qs(u.query)
             if q.get("studio") == ["1"] and p.is_file() and p.suffix.lower() in (".html", ".htm"):
+                size = re.fullmatch(r"(\d{1,4}),(\d{1,5})", (q.get("narrow") or [""])[0])
+                if size:   # the picture of a page narrower than any window (studio_render.NARROW): in a frame of its own width it is laid out as on such a screen
+                    frame = html.escape(re.sub(r"&narrow=[^&]*", "", self.path), quote=True)
+                    return self.send_bytes(('<!DOCTYPE html><title>Frame</title><body style="margin:0"><iframe src="%s" style="display:block;border:0;width:%spx;height:%spx"></iframe>'
+                                            % (frame, *size.groups())).encode("utf-8"), "text/html; charset=utf-8")
                 # ?v=<version id>: an earlier version from History, shown in place (its links resolve as the page's do)
+                saved = mtime_of(p)
                 text = version_text(project, rel_of(project, p), q["v"][0]) if q.get("v") else read_text(p)
-                tag = ('<script data-studio-injected src="/app/host-shim.js" data-project="%s" data-page="%s"></script>'
-                       % (html.escape(project, quote=True), html.escape(rel, quote=True)))
+                made_of = "" if q.get("v") or mtime_of(p) != saved else ' data-saved="%s"' % saved   # which version of the file this is: the editor finds a part's place in it
+                tag = ('<script data-studio-injected src="/app/host-shim.js" data-project="%s" data-page="%s"%s></script>'
+                       % (html.escape(project, quote=True), html.escape(rel, quote=True), made_of))
                 at = page_top(text)
                 text = text[:at] + tag + text[at:]
                 return self.send_bytes(text.encode("utf-8"), "text/html; charset=utf-8")
@@ -2504,9 +2579,9 @@ class Handler(BaseHTTPRequestHandler):
             import tempfile
             import studio_render
             rel = q.get("path")
-            file_path(q.get("project"), rel)
+            size = studio_render.preview_size(read_text(file_path(q.get("project"), rel)))
             with tempfile.TemporaryDirectory(prefix="ds-pdf-") as tmp:
-                out = studio_render.print_pdf(SETTINGS, SETTINGS["_port"], q.get("project"), rel, Path(tmp) / "page.pdf")
+                out = studio_render.print_pdf(SETTINGS, SETTINGS["_port"], q.get("project"), rel, Path(tmp) / "page.pdf", size=size)
                 data = out.read_bytes()
             return self.send_bytes(data, "application/pdf", filename=Path(rel).name.replace(".dc.html", "").replace(".html", "") + ".pdf")
         if api == "pagepic":
@@ -2539,7 +2614,7 @@ class Handler(BaseHTTPRequestHandler):
         if api == "export/handoff":
             rel = q.get("path")
             data = export_handoff(q.get("project"), rel)
-            return self.send_bytes(data, "application/zip", filename=Path(rel).name.replace(".dc.html", "").replace(".html", "") + " (handoff).zip")
+            return self.send_bytes(data, "application/zip", filename=Path(rel).name.replace(".dc.html", "").replace(".html", "") + " (for developers).zip")
         if api == "export/png":
             rel = q.get("path")
             try:
@@ -2699,8 +2774,11 @@ class Handler(BaseHTTPRequestHandler):
             r["updated"] = time.time()
             save_json(f, r)
             return self.send_json(r)
-        if api == "import":
-            r = import_zip(b.get("zipPath", ""))
+        if api in ("import", "sample"):
+            r = import_sample() if api == "sample" else import_zip(b.get("zipPath", ""))
+            if api == "sample":   # the first look at them is not at empty boxes
+                for name in r["added"]:
+                    picture_all(name)
             return self.send_json(dict(r, message=import_report(r)))
         if api in ("phone/on", "phone/off", "phone/pair", "phone/forget"):
             return self.send_json(phone_action(api, b))
@@ -2763,11 +2841,7 @@ class Handler(BaseHTTPRequestHandler):
                 shutil.copyfile(out, root / ".thumbnail")
             return self.send_json({"thumb": rel, "cover": bool(b.get("cover"))})
         if api == "thumbs/all":
-            import studio_render
-            root = project_root(project)
-            pages = [f["path"] for f in tree(project) if re.search(r"\.html?$", f["path"], re.I)
-                     and not re.search(r"-print-[0-9a-z]{6,7}\.dc\.html$", f["path"])]
-            return self.send_json(studio_render.thumbnails_all(SETTINGS, SETTINGS["_port"], root, project, pages))
+            return self.send_json(picture_all(project))
         if api == "claude-signin":
             exe = studio_ai.find_claude(SETTINGS)
             if not exe:
@@ -2806,6 +2880,11 @@ class StudioServer(ThreadingHTTPServer):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def handle_error(self, request, client_address):
+        # A browser that goes on before its answer has come is no fault: it wrote a screenful of errors into the studio's window
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class _CountedReader:

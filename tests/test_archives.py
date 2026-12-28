@@ -1,6 +1,6 @@
 """The archive workflow on files alone: no server, browser, account or design of your own needed.
 
-    py -3.12 -B tests\\test_archives.py
+    py -3 -B tests\\test_archives.py
 
 It makes small exports (examples/make_sample_zip.py) in a temporary folder, brings them in, edits, undoes, exports and
 brings them in again, and compares every file byte for byte. It says nothing about how a page looks. Your projects and
@@ -8,6 +8,8 @@ settings are never touched. Runs on any system with Python 3.10 or newer.
 """
 import contextlib
 import io
+import posixpath
+import re
 import subprocess
 import sys
 import tempfile
@@ -151,6 +153,20 @@ class Archives(unittest.TestCase):
             self.bring_in("Photos.zip", {"beach.txt": b"no design here"})
         with self.assertRaisesRegex(studio.StudioError, "holds other ZIPs"):
             self.bring_in("Downloads.zip", {"Star map.zip": b"PK"})
+
+    def test_the_sample_that_comes_with_the_studio(self):
+        r = studio.import_sample()
+        self.assertEqual((r["added"], r["skipped"], r["renamed"], r["failed"], r["left"]), (["Community Kit", "Village fair"], [], [], [], []))
+        kit, fair = self.files("Community Kit"), self.files("Village fair")
+        self.assertEqual(studio.design_system_for("Village fair"), ("Community Kit", "community-kit"))
+        self.assertEqual(fair["_ds/community-kit/colors_and_type.css"], kit["colors_and_type.css"], "the project has its copy of the system")
+        for files in (kit, fair):
+            for page in [n for n in files if n.endswith(".html")]:
+                text, folder = files[page].decode("utf-8"), page.rpartition("/")[0]
+                for link in re.findall(r"(?:src|href)=[\"']([^\"'#:{]+)[\"']", text):
+                    self.assertTrue(posixpath.normpath(posixpath.join(folder, link)) in files, "%s asks for %s" % (page, link))
+        again = studio.import_sample()
+        self.assertEqual((again["added"], again["skipped"]), ([], ["Community Kit", "Village fair"]), "what was changed in them since is not touched")
 
     # ---- names that differ in the ZIP and are one name on Windows
 

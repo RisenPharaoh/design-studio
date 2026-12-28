@@ -39,7 +39,7 @@
 
   const SHADOW_CSS = `
     :host { display: block; box-sizing: border-box; --deck-w: 1920px; --deck-h: 1080px; }
-    :host([data-layout="deck"]) { position: fixed; inset: 0; background: var(--deck-backdrop, #eceae3); z-index: 0; }
+    :host([data-layout="deck"]) { position: fixed; inset: 0; background: var(--deck-backdrop, #e2e6eb); z-index: 0; }
     :host([data-layout="deck"][data-present]) { background: #000; }
     .root { position: absolute; inset: 0; display: flex; }
     .rail { flex: none; width: 196px; overflow-y: auto; padding: 14px 12px 40px; box-sizing: border-box;
@@ -84,7 +84,7 @@
     :host([data-layout="only"]) .frame { position: static; transform: none !important; box-shadow: none; }
     :host([data-layout="only"]) ::slotted(section) { position: relative !important; inset: auto !important; }
     :host([data-layout="only"]) ::slotted(section:not([data-deck-active])) { display: none !important; }
-    :host([data-layout="list"]) { padding: 40px 0; background: var(--deck-backdrop, #eceae3); }
+    :host([data-layout="list"]) { padding: 40px 0; background: var(--deck-backdrop, #e2e6eb); }
     :host([data-layout="list"]) .root { position: static; display: block; }
     :host([data-layout="list"]) .rail, :host([data-layout="list"]) .hud, :host([data-layout="list"]) .notes { display: none; }
     :host([data-layout="list"]) .view { overflow: visible; }
@@ -97,7 +97,7 @@
       .rail, .hud, .notes, .menu { display: none !important; }
       .view { overflow: visible !important; }
       .frame { position: static !important; transform: none !important; width: auto !important; height: auto !important; box-shadow: none !important; background: none !important; display: block !important; }
-      ::slotted(section) { position: relative !important; inset: auto !important; display: block !important; zoom: var(--deck-print-zoom, 0.666667);
+      ::slotted(section) { position: relative !important; inset: auto !important; zoom: var(--deck-print-zoom, 0.666667);
         break-after: page; break-inside: avoid; box-shadow: none !important; }
       ::slotted(section[data-deck-skip]) { display: none !important; }
     }`;
