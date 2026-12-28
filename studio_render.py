@@ -75,8 +75,10 @@ def kept_apart(url):
 
 
 def _unseen():
-    """Start options for a browser without a window. It does without the graphics card, too, but not on a Mac: there it would draw nothing in 3D then."""
-    return ["--headless=new"] + ([] if studio_system.MAC else ["--disable-gpu"])
+    """Start options for a browser without a window. It does without the graphics card, too, but not on a Mac: there it would draw nothing in 3D then.
+    On Linux a new Chrome draws 3D without the card only if it is told to; older ones did it unasked. Google calls the part that does it (SwiftShader)
+    unsafe for pages of strangers, because it makes machine code while it runs. The README says so under "What to trust"."""
+    return ["--headless=new"] + ([] if studio_system.MAC else ["--disable-gpu"]) + ([] if studio_system.MAC or studio_system.WINDOWS else ["--enable-unsafe-swiftshader"])
 
 
 def _browse(args, profile, timeout, made=None):

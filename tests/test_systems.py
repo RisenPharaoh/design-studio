@@ -13,6 +13,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -126,10 +127,10 @@ class Systems(unittest.TestCase):
 
     def test_how_the_picture_browser_starts(self):
         """Its new profile would be given a place in the Mac's keychain or in a desktop's keyring, and a window could ask for a password. On a
-        Mac it needs the graphics card for 3D, and it is to leave no copies of itself behind."""
+        Mac it needs the graphics card for 3D, and it is to leave no copies of itself behind. On Linux it needs a word to draw 3D without the card."""
         for system, kept, unseen in (("Windows", ["--disable-features=msImplicitSignin"], ["--headless=new", "--disable-gpu"]),
                                      ("macOS", ["--disable-features=msImplicitSignin,MacAppCodeSignClone", "--use-mock-keychain"], ["--headless=new"]),
-                                     ("Linux", ["--disable-features=msImplicitSignin", "--password-store=basic"], ["--headless=new", "--disable-gpu"])):
+                                     ("Linux", ["--disable-features=msImplicitSignin", "--password-store=basic"], ["--headless=new", "--disable-gpu", "--enable-unsafe-swiftshader"])):
             with on(system):
                 self.assertEqual([x for x in studio_render.kept_apart("http://127.0.0.1:1/") if x.startswith(("--disable-features", "--use-mock", "--password"))], kept)
                 self.assertEqual(studio_render._unseen(), unseen)
@@ -488,7 +489,9 @@ class Systems(unittest.TestCase):
     def comes(self, there, what):
         end = time.monotonic() + 90
         while not there():
-            self.assertLess(time.monotonic(), end, "waited in vain for " + what)
+            if time.monotonic() > end:
+                runs = "" if NT else subprocess.run(["ps", "-axo", "pid,etime,command"], capture_output=True, text=True, timeout=30).stdout
+                self.fail("waited in vain for %s. What runs:\n%s" % (what, "\n".join(x[:300] for x in runs.splitlines() if re.search("chrom|edge|terminal", x, re.I) and "--type=" not in x and "crashpad" not in x)))
             time.sleep(0.2)
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_WINDOWS"), "it would open the browser and a terminal on this computer")

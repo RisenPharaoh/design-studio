@@ -49,6 +49,11 @@ jobs:
       - name: The browser it finds
         run: python -B -c "import studio_system as s; print('::notice title=The browser on ' + s.NAME + '::' + str(s.find_browser()))"
 
+      # At its very first start Chrome shows its welcome, and the windows that the tests open wait behind it
+      - name: Chrome has been started before
+        if: matrix.system == 'macos'
+        run: mkdir -p ~/"Library/Application Support/Google/Chrome" && touch ~/"Library/Application Support/Google/Chrome/First Run"
+
       # No shell is named: it is PowerShell on Windows then, and Edge's headless mode doesn't start from Git Bash
       - name: tests/test_public.py
         run: python -B .github/in_short.py tests/test_public.py
