@@ -29,20 +29,18 @@ concurrency:   # a newer push to the same branch ends the run of the one before
 jobs:
   tests:
     name: ${{ matrix.computer }}, Python ${{ matrix.python }}
-    if: false   # for a moment: see look.yml
     runs-on: ${{ matrix.computer }}
     timeout-minutes: 80   # only a ceiling: in_short.py ends a file of tests that hangs
     strategy:
       fail-fast: false   # let all of them finish: one failure is not to hide another
       matrix:
-        # Each system with the oldest Python that the README names and with a current one (in quotes: 3.10 would be the number 3.1), and both
-        # kinds of Macs: macos-latest has Apple's processor. GitHub doesn't always have more Macs free
+        # The oldest Python that the README names and a current one (in quotes: 3.10 would be the number 3.1). There is only one job for the
+        # Mac, because GitHub often has few of them free, and none with Intel's: that one has no graphics, and its browser stalls
         include:
           - {computer: windows-latest, python: "3.10"}
           - {computer: windows-latest, python: "3.15"}
           - {computer: ubuntu-latest, python: "3.10"}
           - {computer: ubuntu-latest, python: "3.15"}
-          - {computer: macos-26-intel, python: "3.10"}
           - {computer: macos-latest, python: "3.15"}
     steps:
       - uses: actions/checkout@v7
@@ -56,10 +54,14 @@ jobs:
       - name: The browser it finds
         run: python -B -c "import studio_system as s; print('::notice title=The browser on ' + s.NAME + '::' + str(s.find_browser()))"
 
-      # At its very first start Chrome shows its welcome, and the windows that the tests open wait behind it
-      - name: As if Chrome had been started once
+      # A Mac asks before it opens an app from the internet for the first time, and at its very first start Chrome shows its welcome. The windows
+      # that the tests open would wait behind both, and nobody is here to click
+      - name: As if somebody had opened Chrome once
         if: runner.os == 'macOS'
-        run: mkdir -p ~/"Library/Application Support/Google/Chrome" && touch ~/"Library/Application Support/Google/Chrome/First Run"
+        run: |
+          sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app"
+          mkdir -p ~/"Library/Application Support/Google/Chrome"
+          touch ~/"Library/Application Support/Google/Chrome/First Run"
 
       # No shell is named: it is PowerShell on Windows then, and Edge's headless mode doesn't start from Git Bash
       - name: tests/test_public.py
