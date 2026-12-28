@@ -28,15 +28,21 @@ concurrency:   # a newer push to the same branch ends the run of the one before
 
 jobs:
   tests:
-    name: ${{ matrix.system }}, Python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.system }}-latest
+    name: ${{ matrix.computer }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.computer }}
     timeout-minutes: 80   # only a ceiling: in_short.py ends a file of tests that hangs
     strategy:
       fail-fast: false   # let all of them finish: one failure is not to hide another
       matrix:
-        system: [windows, macos, ubuntu]
-        # The oldest one that the README names, a current one, and one between them. In quotes: 3.10 would be the number 3.1
-        python-version: ["3.10", "3.12", "3.15"]
+        # Each system with the oldest Python that the README names and with a current one (in quotes: 3.10 would be the number 3.1), and both
+        # kinds of Macs: macos-latest has Apple's processor. GitHub doesn't always have more Macs free
+        include:
+          - {computer: windows-latest, python: "3.10"}
+          - {computer: windows-latest, python: "3.15"}
+          - {computer: ubuntu-latest, python: "3.10"}
+          - {computer: ubuntu-latest, python: "3.15"}
+          - {computer: macos-26-intel, python: "3.10"}
+          - {computer: macos-latest, python: "3.15"}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,14 +50,14 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ matrix.python }}
 
       - name: The browser it finds
         run: python -B -c "import studio_system as s; print('::notice title=The browser on ' + s.NAME + '::' + str(s.find_browser()))"
 
       # At its very first start Chrome shows its welcome, and the windows that the tests open wait behind it
-      - name: Chrome has been started before
-        if: matrix.system == 'macos'
+      - name: As if Chrome had been started once
+        if: runner.os == 'macOS'
         run: mkdir -p ~/"Library/Application Support/Google/Chrome" && touch ~/"Library/Application Support/Google/Chrome/First Run"
 
       # No shell is named: it is PowerShell on Windows then, and Edge's headless mode doesn't start from Git Bash
@@ -59,7 +65,7 @@ jobs:
         run: python -B .github/in_short.py tests/test_public.py
         env:
           # Nobody sits at this Mac, so the browser and Terminal may be opened for real
-          STUDIO_TEST_WINDOWS: ${{ matrix.system == 'macos' && '1' || '' }}
+          STUDIO_TEST_WINDOWS: ${{ runner.os == 'macOS' && '1' || '' }}
 
       - name: tests/test_look.py
         if: ${{ !cancelled() }}   # also when the tests before it failed
