@@ -1,27 +1,22 @@
-"""Desktop launcher for Design Studio (run with pythonw, so no console window shows).
+"""Desktop launcher for Design Studio (run with pythonw, so no console window shows; with python3 on a Mac or on Linux).
 
 Starts the studio in the background if it is not running yet, then opens it in its own
 app window (Microsoft Edge or Chrome in app mode; the default browser if neither is found).
 Quit from the studio's Quit button.
 """
 import json
-import os
 import subprocess
 import sys
 import time
 import urllib.request
-import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import studio_system  # noqa: E402 - what differs between Windows, a Mac and Linux
+
 RUNTIME = ROOT / ".runtime.json"
 LOG = ROOT / "studio.log"
-BROWSERS = [
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-]
 
 
 def settings_port():
@@ -61,7 +56,7 @@ def start_server():
     log.flush()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     subprocess.Popen([python, str(ROOT / "studio.py"), "--quiet"], cwd=str(ROOT), stdout=log, stderr=log,
-                     stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+                     stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True, start_new_session=True)   # it stays when a terminal is closed
     for _ in range(60):
         time.sleep(0.25)
         p = running_port()
@@ -70,23 +65,17 @@ def start_server():
     return None
 
 
-def open_window(url):
-    for b in BROWSERS:
-        if os.path.isfile(b):
-            subprocess.Popen([b, "--app=" + url, "--window-size=1500,950"], close_fds=True)
-            return
-    webbrowser.open(url)
-
-
 def main():
     port = running_port() or start_server()
     if not port:
+        said = "Design Studio did not start. See studio.log in\n" + str(ROOT)
+        if not studio_system.WINDOWS:
+            sys.exit(said)
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, "Design Studio did not start. See studio.log in\n" + str(ROOT),
-                                         "Design Studio", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, said, "Design Studio", 0x10)
         return
     if "--no-window" not in sys.argv:
-        open_window("http://127.0.0.1:%d/" % port)
+        studio_system.show(studio_system.find_browser(), "http://127.0.0.1:%d/" % port, window=True)
 
 
 if __name__ == "__main__":

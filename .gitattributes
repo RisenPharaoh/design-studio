@@ -1,0 +1,2 @@
+# A Mac starts this file only with the line ends of its own, wherever it was checked out
+*.command text eol=lf

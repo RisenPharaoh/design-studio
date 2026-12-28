@@ -15,3 +15,5 @@ __pycache__/
 *.pyc
 *.studio-tmp
 *.render-tmp.png
+# What a Mac leaves in each folder it has shown
+.DS_Store
