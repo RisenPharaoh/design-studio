@@ -1,4 +1,4 @@
-"""Render pages to PNG with the PC's own Edge (or Chrome) in headless mode.
+"""Render pages to PNG with the computer's own Edge (or Chrome) in headless mode.
 
 Used for thumbnails (640 x 432) and for the pictures Claude is
 shown before and after an AI edit. The page is loaded from the running studio, so it
@@ -20,19 +20,14 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
+import studio_system
 import studio_text
 
 THUMB_W, THUMB_H = 640, 432
-BROWSERS = [
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-]
 # Two renders may run at once; each needs its own browser profile, or the second one fails.
 _slots = queue.Queue()
 for _i in range(2):
-    _slots.put(Path(tempfile.gettempdir()) / ("design-studio-render-profile-%d" % _i))
+    _slots.put(studio_system.own_folder() / ("design-studio-render-profile-%d" % _i))
 
 
 def use_profiles(tag):
@@ -40,7 +35,7 @@ def use_profiles(tag):
     global _slots
     q = queue.Queue()
     for i in range(2):
-        q.put(Path(tempfile.gettempdir()) / ("design-studio-render-profile-%s-%d" % (tag, i)))
+        q.put(studio_system.own_folder() / ("design-studio-render-profile-%s-%d" % (tag, i)))
     _slots = q
 
 
@@ -49,16 +44,7 @@ _pending_lock = threading.Lock()
 
 
 def find_browser(settings):
-    if settings.get("browser_path") and Path(settings["browser_path"]).is_file():
-        return settings["browser_path"]
-    for b in BROWSERS:
-        if Path(b).is_file():
-            return b
-    for name in ("msedge", "chrome"):
-        w = shutil.which(name)
-        if w:
-            return w
-    return None
+    return studio_system.find_browser(settings.get("browser_path"))
 
 
 PAGES_AT = {}   # a studio's port -> what gives a project the listener its pages are pictured from (page_server in studio.py)
@@ -78,11 +64,58 @@ def kept_apart(url):
     would then copy the owner's history and saved passwords into the profile and add the pictured pages to that history.
     So no sync, and signed out. And the editor's own address, whatever name a page uses for it, leads to the listener the
     page itself comes from (see PAGE_MAY in studio.py): a picture named with the studio's full address shows, and nothing
-    more can be had there. Edge shows a notice about that option, which takes 47 px from every page, so no notices either."""
+    more can be had there. Edge shows a notice about that option, which takes 47 px from every page, so no notices either.
+    A Mac's keychain and the keyring of a Linux desktop aren't asked for anything: that could open a window for a password. And on a Mac
+    Chrome makes a copy of itself at each start, which stays on the disk when it is stopped: not here."""
     at = urlparse(url).port
     rules = ",".join("MAP *:%d 127.0.0.1:%d" % (port, at) for port in PAGES_AT if at)
-    return ["--disable-sync", "--allow-browser-signin=false", "--disable-features=msImplicitSignin", "--disable-infobars"] + (
+    return ["--disable-sync", "--allow-browser-signin=false", "--disable-features=msImplicitSignin" + (",MacAppCodeSignClone" if studio_system.MAC else ""), "--disable-infobars"] + (
+        [] if studio_system.WINDOWS else ["--use-mock-keychain"] if studio_system.MAC else ["--password-store=basic"]) + (
         ["--host-resolver-rules=" + rules] if rules else [])
+
+
+def _unseen():
+    """Start options for a browser without a window. It does without the graphics card, too, but not on a Mac: there it would draw nothing in 3D then."""
+    return ["--headless=new"] + ([] if studio_system.MAC else ["--disable-gpu"])
+
+
+def _browse(args, profile, timeout, made=None):
+    """Run the picture browser and wait for its end: (what it printed, what it said). `made`: the file it makes, if it doesn't print a page.
+
+    Outside Windows both go into files, and not through a pipe that is read to its end: a program that the browser started may hold that
+    open. And on a Mac the browser itself can stay when its work is done, so one whose work has been there for two seconds is stopped."""
+    if studio_system.WINDOWS:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                              encoding="utf-8", errors="replace")
+        return proc.stdout or "", proc.stderr or ""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        def there(f):   # read in place: the browser goes on writing where it is
+            return os.pread(f.fileno(), os.fstat(f.fileno()).st_size, 0).decode("utf-8", "replace")
+
+        def let_go():
+            before, since = 0, 0
+            while not over.wait(1):
+                try:
+                    size = made.stat().st_size if made else os.fstat(out.fileno()).st_size
+                except OSError:
+                    size = 0
+                if not size or size != before:
+                    before, since = size, time.monotonic()
+                elif time.monotonic() - since >= 2:
+                    return _stop_browsers(profile)
+        over = threading.Event()
+        watch = threading.Thread(target=let_go, daemon=True)
+        watch.start()
+        try:
+            code = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout).returncode
+        finally:
+            over.set()
+            watch.join()   # or it could stop the next browser on this profile
+        # Chrome's own start script on Linux passes on what the browser prints, and may be a moment behind it
+        end = time.monotonic() + 3
+        while not made and not code and time.monotonic() < end and not there(out).rstrip().endswith("</html>"):
+            time.sleep(0.05)
+        return there(out), there(err)
 
 
 _reports = {}   # token -> what a page sent back (host-shim.js ?report=), or None while a dump waits for it
@@ -103,6 +136,7 @@ def take_report(token, name, content):
 
 
 WINDOW = (1600, 1200)   # px: that of dump_dom, its own frame included
+FRAME = (24, 92) if studio_system.WINDOWS else (0, 87)   # px of a window that its own frame takes
 
 
 def dump_dom(settings, url, timeout=60, size=WINDOW):
@@ -116,13 +150,11 @@ def dump_dom(settings, url, timeout=60, size=WINDOW):
         raise RuntimeError("No Edge or Chrome found.")
     profile = _slots.get()
     try:
-        proc = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                               "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), *([] if size is WINDOW else ["--hide-scrollbars"]),
-                               "--window-size=%d,%d" % size, "--virtual-time-budget=9000", "--dump-dom", url],
-                              capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        dom, _ = _browse([browser, *_unseen(), "--no-first-run", "--no-default-browser-check",
+                          "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), *([] if size is WINDOW else ["--hide-scrollbars"]),
+                          "--window-size=%d,%d" % size, "--virtual-time-budget=9000", "--dump-dom", url], profile, timeout)
     finally:
         _slots.put(profile)
-    dom = proc.stdout.decode("utf-8", "replace")
     if dom.strip() or not re.search(r"[?&](measure|pptx)=1", url):
         return dom
     token = os.urandom(8).hex()
@@ -267,8 +299,8 @@ def pptx_capture(settings, port, project, rel, out_dir, fonts="brand"):
 
 
 def print_pdf(settings, port, project, rel, out, timeout=90, size=None):
-    """The page printed to PDF by the PC's Edge, with its own print styles and paper (no header or footer). size: of its preview. Its sheets
-    are measured in a window as wide as the one in the editor; without that, Edge took the size of the window it had had last."""
+    """The page printed to PDF by the computer's Edge or Chrome, with its own print styles and paper (no header or footer). size: of its
+    preview. Its sheets are measured in a window as wide as the one in the editor; without that, Edge took the size of the window it had had last."""
     browser = find_browser(settings)
     if not browser:
         raise RuntimeError("No Edge or Chrome found.")
@@ -276,10 +308,9 @@ def print_pdf(settings, port, project, rel, out, timeout=90, size=None):
     wide, high = size or (1200, 800)
     profile = _slots.get()
     try:
-        subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                        "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
-                        "--window-size=%d,%d" % (wide + 24, high + 92), "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url],   # (with the frame of a window)
-                       capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _browse([browser, *_unseen(), "--no-first-run", "--no-default-browser-check",
+                 "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
+                 "--window-size=%d,%d" % (wide + FRAME[0], high + FRAME[1]), "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url], profile, timeout, made=out)
     finally:
         _slots.put(profile)
     if not out.exists() or out.stat().st_size < 200:
@@ -404,7 +435,12 @@ def _stop_browsers(profile):
             subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
                            timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
-            subprocess.run(["pkill", "-f", "--user-data-dir=" + str(profile)], capture_output=True, timeout=10)
+            mine = "user-data-dir=%s( |$)" % re.sub(r"([][\\.*+?^$(){}|])", r"\\\1", str(profile))
+            subprocess.run(["pkill", "-9", "-f", mine], capture_output=True, timeout=10)
+            # What says that the profile is in use stays behind. A Mac's name can change with its network, and then the next browser would take
+            # the profile for one that is in use on another computer
+            for left in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+                (Path(profile) / left).unlink(missing_ok=True)
     except Exception:  # noqa: BLE001 - tidying up must never cost the render its answer
         pass
 
@@ -433,7 +469,6 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
     tmp = out.with_name(out.stem + "." + os.urandom(3).hex() + ".render-tmp.png")   # two renders of one page never share it
     profile = _slots.get()
     once = None   # the real-time attempt's own profile: the stopped browser may have left the slot's profile locked
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     said = ""
     try:
         for attempt in (1, 2):
@@ -442,10 +477,10 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
             else:
                 once = Path(tempfile.mkdtemp(prefix="design-studio-render-once-"))
                 prof, timing = once, ["--timeout=%d" % max(12000, int(budget_ms))]
-            args = [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+            args = [browser, *_unseen(), "--hide-scrollbars", "--no-first-run",
                     "--no-default-browser-check", "--disable-extensions", *kept_apart(url), "--mute-audio", "--user-data-dir=" + str(prof),
                     "--window-size=%d,%d" % (across, down), *timing]
-            if abs(scale - 1.0) > 0.001:
+            if abs(scale - 1.0) > 0.001 or not studio_system.WINDOWS:   # said in any case where a screen may have two dots to a px, as a Mac's does
                 args.append("--force-device-scale-factor=%.4f" % scale)
             if across * down * scale * scale > LARGE:
                 args.append("--force-gpu-mem-available-mb=2048")
@@ -454,12 +489,11 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
             # put the page or the element alone at once, instead of after the time it gives a page to settle
             shown = url if attempt == 1 else url + ("&" if "?" in url else "?") + "now=1"
             try:
-                proc = subprocess.run(args + ["--screenshot=" + str(tmp), shown], capture_output=True, text=True,
-                                      timeout=timeout, creationflags=flags, encoding="utf-8", errors="replace")
-                said = (proc.stderr or proc.stdout or "")[-300:]
+                printed, said = _browse(args + ["--screenshot=" + str(tmp), shown], prof, timeout, made=tmp)
+                said = (said or printed)[-300:]
             except subprocess.TimeoutExpired:
                 said = "it did not finish in %d s" % timeout
-            _wait_for_picture(tmp, started + timeout)
+            _wait_for_picture(tmp, started + timeout if studio_system.WINDOWS else time.monotonic() + 1)   # elsewhere nothing comes once the browser is gone
             if tmp.exists() and tmp.stat().st_size > 0:
                 break
             _stop_browsers(prof)
