@@ -2962,6 +2962,7 @@ def serve(port, open_browser):
     else:
         raise SystemExit("No free port near %d" % port)
     SETTINGS["_port"] = HTTPD.server_address[1]
+    SETTINGS["_system"] = studio_system.NAME   # some words of the editor go by it
     import studio_render
     studio_render.PAGES_AT[SETTINGS["_port"]] = page_server
     if SETTINGS.get("_sandbox"):

@@ -5,12 +5,17 @@
   // ------------------------------------------------------------ helpers
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  // On a Mac's keyboard the keys have other names. The code says Ctrl+Z; tooltips, toasts and the list of shortcuts make it ⌘Z there
+  const MAC_KEYS = /Mac|iPhone|iPad/.test(navigator.platform);
+  const keyNames = text => MAC_KEYS ? String(text).replace(/Ctrl\+Y/g, '⇧⌘Z').replace(/Ctrl\+/g, '⌘') : text;
+  $$('[title*="Ctrl+"]').forEach(e => { e.title = keyNames(e.title); });   // those in index.html
   function el(tag, attrs, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
       if (v == null || v === false) continue;
       if (k === 'class') e.className = v;
       else if (k === 'text') e.textContent = v;
+      else if (k === 'title') e.title = keyNames(v);
       else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
       else if (k === 'style' && typeof v === 'object') Object.assign(e.style, v);
       else if (k === 'value') e.value = v;
@@ -54,7 +59,7 @@
     document.body.append(f);
   }
   function toast(msg, err, ms) {
-    const t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg });
+    const t = el('div', { class: 'toast' + (err ? ' err' : ''), text: keyNames(msg) });
     $('#toasts').append(t);
     setTimeout(() => t.remove(), ms || (err ? 7000 : 3200));
   }
@@ -68,6 +73,8 @@
     const d = new Date(t * 1000);
     return d.toLocaleDateString(undefined, d.getFullYear() === new Date().getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
   }
+  // The system the studio runs on. It can be another one than that of this window, which may be a phone's
+  const onWindows = () => ((S.settings || {})._system || 'Windows') === 'Windows';
   // Line icons for the editor's controls (drawn for the studio: 24-unit grid, stroked in the text color)
   const ICONS = {
     plus: 'M12 5v14M5 12h14',
@@ -1363,7 +1370,7 @@
       toast('Model: ' + modelLabel(S.settings.model || id));
     } catch (e) { toast(e.message, true); showModel(S.settings && S.settings.model); }
   }
-  api('settings').then(s => { S.settings = s; showModel(s.model); }).catch(() => {});
+  api('settings').then(s => { S.settings = s; showModel(s.model); if (!onWindows()) $('#importPath').placeholder = '~/Downloads/Claude Design projects.zip'; }).catch(() => {});
   async function loadEngine(fresh) {
     try { S.engine = await api('engine' + (fresh ? '?fresh=1' : '')); } catch (e) { return; }
     const b = $('#engineBadge');
@@ -1467,7 +1474,7 @@
   function renderEngineCard(box) { box.innerHTML = ''; renderEnginePanel(box); }
   function engineCard(key, box) {
     const st = S.engine[key] || {}, inUse = S.engine.chosen === key;
-    const card = el('div', { class: 'st-card' + (inUse ? ' on' : '') });
+    const card = el('div', { class: 'st-card' + (inUse ? ' on' : '') }), ending = onWindows() ? '.exe' : '';
     const head = el('div', { class: 'st-chead' }, el('strong', { text: ENGINE_NAMES[key] }),
       stState(st, st.state === 'loading' ? 'Starting' : st.state === 'stopped' ? 'Not running' : null),
       inUse ? el('span', { class: 'st-inuse', text: 'In use' }) : null, el('div', { class: 'spacer' }),
@@ -1480,13 +1487,13 @@
       if (st.signIn) body.append(el('div', { class: 'st-act' },
         el('button', { class: 'primary', text: 'Sign in Claude Code…', onclick: async () => { try { await api('claude-signin', {}); toast('A sign-in window opened. Finish signing in in your browser, then press Check again.'); } catch (e) { toast(e.message, true); } } }),
         el('span', { class: 'small muted' }, 'Once only. Or run it yourself: ', copyCode(st.signIn))));
-      if (!st.path) body.append(el('p', { class: 'small', text: 'Claude Code was not found. Install it from claude.com/claude-code, or give the path of claude.exe below.' }));
-      body.append(pathField('claude_path', 'claude.exe', st.path, box));
+      if (!st.path) body.append(el('p', { class: 'small', text: 'Claude Code was not found. Install it from claude.com/claude-code, or give the path of claude' + ending + ' below.' }));
+      body.append(pathField('claude_path', 'claude' + ending, st.path, box));
     } else if (key === 'codex') {
       body.append(el('p', { class: 'small', text: 'OpenAI\'s Codex CLI on this PC, signed in with your ChatGPT or OpenAI account. Design Studio drives it as it drives Claude Code: it works in the project folder (only there, with no internet), sees the page before and after, and checks its work.' }));
       if (!st.installed) {
         body.append(el('div', { class: 'st-need' }, el('b', { text: 'Codex is not installed on this PC.' }), ' ',
-          'Install the Codex app from the Microsoft Store and sign in to it: Design Studio finds the Codex program inside it. Or install the Codex CLI: Node.js (the LTS version, from nodejs.org), then in PowerShell ', copyCode('npm install -g @openai/codex'),
+          (onWindows() ? 'Install the Codex app from the Microsoft Store and sign in to it: Design Studio finds the Codex program inside it. Or install' : 'Install') + ' the Codex CLI: Node.js (the LTS version, from nodejs.org), then in ' + (onWindows() ? 'PowerShell ' : 'a terminal '), copyCode('npm install -g @openai/codex'),
           ', then sign in once: ', copyCode('codex login'), el('br'),
           el('span', { class: 'muted', text: 'Design Studio installs nothing itself. Then press Check again.' })));
       } else {
@@ -1498,7 +1505,7 @@
       const model = el('input', { type: 'text', value: (S.settings && S.settings.codex_model) || '', placeholder: 'Codex\'s default', spellcheck: false });
       body.append(el('div', { class: 'st-grid' },
         stRow('Model', model, 'Leave empty for Codex\'s own default.'),
-        pathField('codex_path', 'codex.exe', st.path, box, true)),
+        pathField('codex_path', 'codex' + ending, st.path, box, true)),
         el('div', { class: 'st-act' }, el('button', { text: 'Save', onclick: async () => { if (await saveSettings({ codex_model: model.value.trim() }, 'Saved')) { await loadEngine(true); rerenderEngine(box); } } })));
     } else {
       body.append(ownLlmForm(st, box));
@@ -1506,7 +1513,7 @@
     return card;
   }
   function pathField(key, exe, found, box, bare) {
-    const inp = el('input', { type: 'text', value: (S.settings && S.settings[key]) || '', placeholder: found ? 'Found by itself: ' + found : 'C:\\…\\' + exe, spellcheck: false });
+    const inp = el('input', { type: 'text', value: (S.settings && S.settings[key]) || '', placeholder: found ? 'Found by itself: ' + found : (onWindows() ? 'C:\\…\\' : '/…/') + exe, spellcheck: false });
     const row = stRow('Program path', inp, 'Only if Design Studio does not find ' + exe + ' by itself.');
     const save = el('button', { text: 'Save path', onclick: async () => { if (await saveSettings({ [key]: inp.value.trim() }, 'Saved')) { await loadEngine(true); rerenderEngine(box); } } });
     return bare ? el('div', {}, row, save) : el('details', { class: 'st-adv' }, el('summary', { text: 'Program path' }), row, save);
@@ -1550,7 +1557,8 @@
     }
     show(); kind.onchange = show;
     const key = el('input', { type: 'password', autocomplete: 'off', placeholder: st.hasKey ? 'A key is saved (hidden). Type a new one to replace it.' : 'Leave empty if it needs none', spellcheck: false });
-    const keyRow = el('div', { class: 'st-keyrow' }, stRow('API key', key, st.hasKey ? 'Kept sealed on this PC for your Windows account; never shown again.' : 'Only if your server asks for one. Kept sealed on this PC; never shown again.'),
+    const kept = onWindows() ? '' : 'Kept on this computer in a file that only you may read, but not encrypted. Never shown again.';
+    const keyRow = el('div', { class: 'st-keyrow' }, stRow('API key', key, st.hasKey ? kept || 'Kept sealed on this PC for your Windows account; never shown again.' : 'Only if your server asks for one. ' + (kept || 'Kept sealed on this PC; never shown again.')),
       el('button', { text: 'Save key', onclick: async () => {
         if (!key.value.trim()) { toast('Type the key first, or press Remove key.', true); return; }
         try { await api('engine/key', { key: key.value }); key.value = ''; toast('Key saved'); await loadEngine(true); rerenderEngine(box); } catch (e) { toast(e.message, true); }
@@ -3041,7 +3049,7 @@ html.__studio_text *{cursor:text!important}
         const m = el('div', { class: 'menu floating', style: { position: 'fixed', minWidth: '230px' } },
           el('button', { onclick: () => { m.remove(); fileIn.click(); } }, ico('clip'), ' Attach files…'),
           el('button', { onclick: () => { m.remove(); sketch(); } }, ico('sketch'), ' Sketch a layout…'),
-          el('div', { class: 'menu-note', text: 'Or paste a screenshot (Ctrl+V), or drop files on the chat.' }));
+          el('div', { class: 'menu-note', text: keyNames('Or paste a screenshot (Ctrl+V), or drop files on the chat.') }));
         document.body.append(m);
         placeMenu(m, plus, { up: true, gap: 6 });
         setTimeout(() => document.addEventListener('mousedown', function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('mousedown', off); } }), 0);
@@ -4563,8 +4571,9 @@ html.__studio_text *{cursor:text!important}
         el('details', { class: 'small' }, el('summary', { text: 'The phone cannot connect?' }),
           el('ul', {},
             el('li', { text: 'Check that the phone is on the same Wi-Fi as this PC, not on mobile data.' }),
-            el('li', { text: 'When phone access was first turned on, Windows may have asked whether Python can use the network. Allow it for private networks (Windows Security, Firewall, Allow an app).' }),
-            el('li', { text: 'In Windows Settings, Network, your Wi-Fi should be a private network.' }))),
+            onWindows() ? el('li', { text: 'When phone access was first turned on, Windows may have asked whether Python can use the network. Allow it for private networks (Windows Security, Firewall, Allow an app).' })
+              : el('li', { text: 'If this computer has a firewall, it must let Python take calls from your network. (On a Mac: System Settings, Network, Firewall.)' }),
+            onWindows() ? el('li', { text: 'In Windows Settings, Network, your Wi-Fi should be a private network.' }) : null)),
         el('div', { class: 'row end' }, el('button', { text: 'Turn off phone access', onclick: async () => {
           st = await api('phone/off', {}); pairing = null; draw();
         } })));
@@ -4641,7 +4650,7 @@ html.__studio_text *{cursor:text!important}
       ['Ctrl+Z / Ctrl+Y', 'Undo / Redo the page'], ['Ctrl+S', 'Save in the code view'], ['Enter / Shift+Enter', 'Send a chat message / new line'],
       ['Esc', 'Close a dialog, stop editing text'], ['?', 'This list'],
     ];
-    modalOpen('Keyboard shortcuts', el('table', { class: 'keys' }, rows.map(([k, d]) => el('tr', {}, el('td', {}, el('kbd', { text: k })), el('td', { text: d })))));
+    modalOpen('Keyboard shortcuts', el('table', { class: 'keys' }, rows.map(([k, d]) => el('tr', {}, el('td', {}, el('kbd', { text: keyNames(k) })), el('td', { text: d })))));
   }
 
   // ------------------------------------------------------------ watching the disk

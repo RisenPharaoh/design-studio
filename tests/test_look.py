@@ -879,10 +879,39 @@ class Behaviour(unittest.TestCase):
             Object.assign(j['claude-code'], { available: true, old: true }); return new Response(JSON.stringify(j)); })) : was(u, o);
           [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Settings').click();
         })()""")
-        again = "[...document.querySelectorAll('.st-page button')].find(x => x.textContent === 'Check again')"
-        b.wait(again, "the engines")
-        b.js(again + ".click()")
-        b.wait("document.querySelector('.st-card .st-state').textContent === 'Too old'", "what it says")
+        b.wait("[...document.querySelectorAll('.st-page button')].find(x => x.textContent === 'Check again')", "the engines")   # (they are asked about when Settings opens)
+        self.assertEqual(b.js("document.querySelector('.st-card .st-state').textContent"), "Too old")
+
+    def test_words_and_keys_fit_the_system(self):
+        """The keys are named as on the keyboard in front of the person, and the programs as on the system the studio runs on."""
+        b = self.b
+        agent = b.js("navigator.userAgent")
+        for system, platform, keys, undo, path, codex in (("Windows", "Win32", ["Ctrl+Z / Ctrl+Y", "Ctrl+S"], "Undo the last change to this page (Ctrl+Z)", "C:\\Users\\", "C:\\…\\codex.exe"),
+                                                          ("macOS", "MacIntel", ["⌘Z / ⇧⌘Z", "⌘S"], "Undo the last change to this page (⌘Z)", "~/Downloads/", "/…/codex")):
+            with self.subTest(system):
+                b.cmd("Emulation.setUserAgentOverride", userAgent=agent, platform=platform)
+                script = b.cmd("Page.addScriptToEvaluateOnNewDocument", source="""(() => { const was = window.fetch;
+                  window.fetch = async (u, o) => { const r = await was(u, o); if (!String(u).endsWith('/api/settings')) return r;
+                    return new Response(JSON.stringify(Object.assign(await r.json(), { _system: '%s' }))); }; })()""" % system)["identifier"]
+                try:
+                    b.home()
+                    b.wait("document.getElementById('importPath').placeholder.startsWith(%s)" % json.dumps(path), "the example of a path")
+                    self.assertEqual(b.js("document.getElementById('undoBtn').title"), undo)
+                    b.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }))")
+                    named = b.js("[...document.querySelectorAll('#modal kbd')].map(k => k.textContent)")
+                    self.assertLessEqual(set(keys), set(named))
+                    self.assertEqual([k for k in named if ("⌘" if system == "Windows" else "Ctrl") in k], [], "a key with its name from the other keyboard")
+                    b.key("Escape")
+                    b.js("[...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Settings').click()")
+                    b.wait("document.querySelectorAll('.st-card').length === 3", "the engines")
+                    shown = b.js("document.querySelector('.st-page').textContent + [...document.querySelectorAll('.st-page input')].map(i => i.placeholder).join(' ')")
+                    self.assertTrue(codex in shown or "Found by itself" in shown, shown[-600:])
+                    self.assertIn("Kept sealed on this PC; never shown again." if system == "Windows" else "in a file that only you may read, but not encrypted.", shown)
+                    if system != "Windows":
+                        self.assertEqual([w for w in ("PowerShell", "Microsoft Store", "sealed") if w in shown], [], shown)
+                finally:
+                    b.cmd("Page.removeScriptToEvaluateOnNewDocument", identifier=script)
+                    b.cmd("Emulation.setUserAgentOverride", userAgent=agent, platform="")
 
     def test_the_chat_resolves_every_comment_it_was_sent(self):   # one with a reply goes out with the reply under it, and was passed over
         project, b = self.commented(("Bigger", []), ("Blue", [{"text": "the light one", "created": 1}])), self.b
