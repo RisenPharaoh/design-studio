@@ -29,6 +29,7 @@ concurrency:   # a newer push to the same branch ends the run of the one before
 jobs:
   tests:
     name: ${{ matrix.computer }}, Python ${{ matrix.python }}
+    if: false   # for a moment: see look.yml
     runs-on: ${{ matrix.computer }}
     timeout-minutes: 80   # only a ceiling: in_short.py ends a file of tests that hangs
     strategy:

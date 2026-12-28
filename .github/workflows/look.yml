@@ -1,0 +1,27 @@
+# For a moment only: why does Chrome bring no page on GitHub's Mac when it is opened as a person opens it? See .github/look.py
+name: Look
+
+on:
+  push:
+    branches: ["try/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    name: Look at ${{ matrix.computer }}
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        computer: [macos-latest, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -B .github/look.py
