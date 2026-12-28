@@ -10,7 +10,7 @@ Standalone Claude Design (claude.ai/design) closed on December 14, 2026. Claude 
 
 The projects in the pictures are made up. The village fair comes with the studio, so you can try it without a ZIP of your own.
 
-> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. The versions up to v0.1.3 were modelled on Claude Design's look and wording. This one has its own. Its code was written for this project, except where the credits below say otherwise.
+> **Unofficial.** Design Studio is an independent, open-source project. It is not made, endorsed or supported by Anthropic. "Claude" and "Claude Design" are Anthropic's names and are used here only to say what the tool works with. The versions up to v0.1.3 were modelled on Claude Design: the look, the tools and some of the wording, partly from the site's styles and client code. This one has a look of its own and much new wording. Its layout and tools still follow Claude Design's. Its code was written for this project, except where the credits below say otherwise.
 
 ## What you need
 
@@ -136,7 +136,7 @@ py -3 -B tests\test_archives.py
 py -3 -B tests\test_look.py
 ```
 
-`tests/test_editor.py` uses the editor like a person does, with real clicks and keys: changes, notes and messages that are not saved are asked about or stay where they are, Back goes back page by page, comments stay with their words, slides and animations do what their buttons say, and no name or button is cut off. Run it from PowerShell:
+`tests/test_editor.py` uses the editor like a person does, mostly with real clicks and keys: changes, notes and messages that are not saved are asked about or stay where they are, Back goes back page by page, comments stay with their words, slides and animations do what their buttons say, and no name or button is cut off. Run it from PowerShell:
 
 ```
 py -3 -B tests\test_editor.py
