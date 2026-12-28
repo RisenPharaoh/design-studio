@@ -1,0 +1,546 @@
+"""What differs between Windows, a Mac and Linux (studio_system.py and the places that ask it). No browser, account or design of your own needed.
+
+    py -3.12 -B tests\\test_systems.py
+    python3 -B tests/test_systems.py        (on a Mac or on Linux)
+
+What the system it runs on can do is done for real: the start files start a studio and Quit ends it, a program is stopped with all that it
+started, a key is kept. The ways of the other two systems are only looked at: a stand-in writes down what would be run there. The studio
+that is started is a copy in a temporary folder with a port of its own. Takes seconds.
+
+STUDIO_TEST_WINDOWS=1 (set where GitHub runs these on a Mac) also opens the browser and Terminal for real: for a computer nobody sits at.
+"""
+import base64
+import contextlib
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "examples")]
+import make_sample_zip as sample  # noqa: E402
+import studio  # noqa: E402
+import studio_ai  # noqa: E402
+import studio_engines  # noqa: E402
+import studio_render  # noqa: E402
+import studio_skills  # noqa: E402
+import studio_system  # noqa: E402
+
+NT = os.name == "nt"
+CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+@contextlib.contextmanager
+def on(name):
+    """The studio as on another system: what studio_system says, not what the computer is."""
+    with mock.patch.multiple(studio_system, WINDOWS=name == "Windows", MAC=name == "macOS", NAME=name):
+        yield
+
+
+class Systems(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="studio-system-", ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name).resolve()
+
+    def program(self, name, text):
+        """A small program made of shell (a Mac and Linux)."""
+        f = self.tmp / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("#!/bin/sh\n" + text, encoding="utf-8")
+        f.chmod(0o755)
+        return str(f)
+
+    def runs(self, do):
+        """What do() would run, and the addresses it would hand to the system's own browser."""
+        started, opened = [], []
+        with mock.patch.object(studio_system.subprocess, "Popen", lambda args, **k: started.append(args)), \
+                mock.patch.object(studio_system.webbrowser, "open", opened.append), mock.patch.dict(os.environ):
+            os.environ.pop("STUDIO_NO_WINDOWS", None)
+            do()
+        return started, opened
+
+    # ---- Edge and Chrome
+
+    def test_where_a_browser_is_found(self):
+        edge, user = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", os.path.expanduser("~/Applications")
+        for system, installed, path, found in (
+                ("Windows", {edge, r"C:\Program Files\Google\Chrome\Application\chrome.exe"}, {}, edge),
+                ("Windows", {CHROME}, {"chrome": r"D:\chrome.exe"}, r"D:\chrome.exe"),
+                ("macOS", {CHROME, "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}, {}, CHROME),
+                ("macOS", {user + "/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}, {}, user + "/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                ("Linux", {edge}, {"google-chrome": "/usr/bin/google-chrome", "chromium": "/usr/bin/chromium"}, "/usr/bin/google-chrome"),
+                ("Linux", set(), {"microsoft-edge": "/usr/bin/microsoft-edge"}, "/usr/bin/microsoft-edge"),
+                ("Linux", set(), {}, None)):
+            with self.subTest(system, found=found), on(system), mock.patch.object(os.path, "isfile", installed.__contains__), mock.patch.object(shutil, "which", path.get):
+                self.assertEqual(studio_system.find_browser(), found)
+        mine = self.tmp / "my browser"
+        mine.write_bytes(b"")
+        self.assertEqual(studio_render.find_browser({"browser_path": str(mine)}), str(mine), "the one named in the settings comes first")
+        self.assertNotEqual(studio_render.find_browser({"browser_path": str(self.tmp)}), str(self.tmp), "a folder is no browser")
+
+    def test_the_chromium_that_is_shut_in_is_passed_over(self):
+        """Ubuntu's comes as a "snap" with a temp folder of its own: the studio would wait in vain for each picture, a minute at a time."""
+        script = self.tmp / "chromium-browser"
+        script.write_text('#!/bin/sh\nexec /snap/bin/chromium "$@"\n', encoding="utf-8")
+        plain = self.tmp / "chromium"
+        plain.write_text('#!/bin/sh\nexec /usr/lib/chromium/chromium "$@"\n', encoding="utf-8")
+        with on("Linux"):
+            with mock.patch.object(shutil, "which", {"chromium-browser": str(script)}.get):
+                self.assertIsNone(studio_system.find_browser())
+            with mock.patch.object(shutil, "which", {"chromium-browser": str(script), "chromium": str(plain)}.get):
+                self.assertEqual(studio_system.find_browser(), str(plain))
+            if not NT:   # the real ones are links to the program that starts every snap
+                (self.tmp / "snap").write_bytes(b"\x7fELF")
+                (self.tmp / "linked").symlink_to(self.tmp / "snap")
+                with mock.patch.object(shutil, "which", {"chromium": str(self.tmp / "linked")}.get):
+                    self.assertIsNone(studio_system.find_browser())
+
+    def test_how_a_page_is_shown(self):
+        url, own = "http://127.0.0.1:8765/", ["--app=http://127.0.0.1:8765/", "--window-size=1500,950"]
+        for system, browser, window, started, opened in (
+                ("Windows", "msedge.exe", True, [["msedge.exe"] + own], []),
+                ("Windows", "msedge.exe", False, [], [url]),   # as ever: the browser that opens the links
+                ("macOS", CHROME, True, [["open", "-na", "/Applications/Google Chrome.app", "--args"] + own], []),
+                ("macOS", CHROME, False, [["open", "-a", "/Applications/Google Chrome.app", url]], []),
+                ("Linux", "/usr/bin/google-chrome", True, [["/usr/bin/google-chrome"] + own], []),
+                ("Linux", "/usr/bin/google-chrome", False, [["/usr/bin/google-chrome", url]], []),
+                ("Linux", None, True, [], [url])):
+            with self.subTest(system, window=window), on(system):
+                self.assertEqual(self.runs(lambda: studio_system.show(browser, url, window)), (started, opened))
+        with mock.patch.dict(os.environ, STUDIO_NO_WINDOWS="1"), mock.patch.object(studio_system.subprocess, "Popen", self.fail), mock.patch.object(studio_system.webbrowser, "open", self.fail):
+            studio_system.show(None, url)
+
+    def test_how_the_picture_browser_starts(self):
+        """Its new profile would be given a place in the Mac's keychain or in a desktop's keyring, and a window could ask for a password. On a
+        Mac it needs the graphics card for 3D, and it is to leave no copies of itself behind."""
+        for system, kept, unseen in (("Windows", ["--disable-features=msImplicitSignin"], ["--headless=new", "--disable-gpu"]),
+                                     ("macOS", ["--disable-features=msImplicitSignin,MacAppCodeSignClone", "--use-mock-keychain"], ["--headless=new"]),
+                                     ("Linux", ["--disable-features=msImplicitSignin", "--password-store=basic"], ["--headless=new", "--disable-gpu"])):
+            with on(system):
+                self.assertEqual([x for x in studio_render.kept_apart("http://127.0.0.1:1/") if x.startswith(("--disable-features", "--use-mock", "--password"))], kept)
+                self.assertEqual(studio_render._unseen(), unseen)
+
+    def test_a_picture_has_the_size_it_is_asked_for(self):   # a Mac's screen has two dots to a px, and so would the picture
+        for system, said in (("Windows", 0), ("macOS", 1), ("Linux", 1)):
+            asked = []
+
+            def browse(args, profile, timeout, made=None):
+                asked.extend(args)
+                made.write_bytes(b"a picture")
+                return "", ""
+            with on(system), mock.patch.object(studio_render, "find_browser", lambda settings: "a browser that is not run"), mock.patch.object(studio_render, "_browse", browse):
+                studio_render.render({}, "http://127.0.0.1:1/", self.tmp / "p.png", 1200, 1600)
+            self.assertEqual(asked.count("--force-device-scale-factor=1.0000"), said, system)
+
+    @unittest.skipIf(NT, "on Windows the browser is watched in another way")
+    def test_a_browser_that_stays_is_let_go(self):
+        """On a Mac the browser can stay when its work is done, with a helper that holds its output open. Each picture took a minute then."""
+        profile = self.tmp / "profile (1)"
+        stays = self.program("stays", 'sleep 30 &\nfor a in "$@"; do case "$a" in\n--screenshot=*) printf picture > "${a#--screenshot=}";;\n--print-to-pdf=*) head -c 500 /dev/zero > "${a#--print-to-pdf=}";;\n'
+                             "--dump-dom) echo '<html><body>It is done</body></html>';;\nesac; done\nsleep 30\n")
+        slots = studio_render._slots
+        self.addCleanup(setattr, studio_render, "_slots", slots)
+        studio_render._slots = studio_render.queue.Queue()
+        studio_render._slots.put(profile)
+        profile.mkdir()
+        (profile / "SingletonLock").symlink_to("another-name-1234")
+        for what, do in (("a picture", lambda: studio_render.render({"browser_path": stays}, "http://127.0.0.1:1/", self.tmp / "p.png", 300, 200).read_bytes()),
+                         ("a PDF", lambda: studio_render.print_pdf({"browser_path": stays}, 1, "Demo", "page.html", self.tmp / "p.pdf").read_bytes()),
+                         ("a page", lambda: studio_render.dump_dom({"browser_path": stays}, "http://127.0.0.1:1/"))):
+            with self.subTest(what):
+                began = time.monotonic()
+                self.assertTrue(do())
+                self.assertLess(time.monotonic() - began, 15)
+        self.assertFalse(os.path.lexists(profile / "SingletonLock"), "and nothing says any more that its profile is in use")
+
+    @unittest.skipIf(NT, "on Windows nothing is to be told apart: the browser's start program can end before the picture is there")
+    def test_a_browser_that_cannot_start_says_so_at_once(self):   # each picture took two minutes to fail
+        broken = self.program("broken", 'echo "No usable sandbox!" >&2\nexit 1\n')
+        began = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "made no picture: No usable sandbox"):
+            studio_render.render({"browser_path": broken}, "http://127.0.0.1:1/", self.tmp / "p.png", 300, 200)
+        self.assertLess(time.monotonic() - began, 15)
+
+    @unittest.skipIf(NT, "on Windows it stops msedge.exe and chrome.exe only")
+    def test_only_the_browser_on_this_profile_is_stopped(self):
+        waits = self.program("waits", "sleep 30\n")
+        started = {name: subprocess.Popen([waits, "--headless=new", "--user-data-dir=" + str(self.tmp / name), "http://127.0.0.1:1/"]) for name in ("a.profile", "a.profile-2", "a-profile")}
+        self.addCleanup(lambda: [(p.kill(), p.wait()) for p in started.values()])
+        studio_render._stop_browsers(self.tmp / "a.profile")
+        self.assertEqual(started["a.profile"].wait(timeout=10), -9)
+        self.assertEqual([started[name].poll() for name in ("a.profile-2", "a-profile")], [None, None])
+
+    # ---- other programs
+
+    def test_where_claude_code_and_codex_are_found(self):
+        home, apps = self.tmp / "home", "Library/Application Support/Claude/claude-code/%s/claude.app/Contents/MacOS/claude"
+        for f in (apps % "2.1.353", apps % "2.1.99", "Applications/Codex.app/Contents/Resources/codex"):
+            (home / f).parent.mkdir(parents=True)
+            (home / f).write_bytes(b"")
+        real = Path.is_file
+        with mock.patch.object(Path, "home", lambda: home), mock.patch.object(shutil, "which", lambda name: None), mock.patch.dict(os.environ), \
+                mock.patch.object(studio_engines, "_store_codex", lambda: []), mock.patch.object(Path, "is_file", lambda p: self.tmp in p.parents and real(p)):   # not the ones on this computer
+            for name in ("LOCALAPPDATA", "APPDATA"):
+                os.environ.pop(name, None)
+            with on("macOS"):
+                self.assertEqual(studio_ai.find_claude({}), home / (apps % "2.1.353"), "the newest one in the Claude desktop app")
+                self.assertEqual(studio_engines.find_codex({}), home / "Applications/Codex.app/Contents/Resources/codex")
+            for f in (home / ".local/bin/claude", home / ".local/bin/codex"):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b"")
+            for system in ("macOS", "Linux"):
+                with on(system):
+                    self.assertEqual((studio_ai.find_claude({}), studio_engines.find_codex({})), (home / ".local/bin/claude", home / ".local/bin/codex"), system)
+
+    def test_a_sign_in_gets_a_terminal(self):
+        program = self.program("the bin/it's claude", 'echo "$1 $2" > "$(dirname "$0")/said"\n') if not NT else "/opt/it's claude"
+        sign_in = lambda: studio_system.in_a_terminal([program, "auth", "login"])
+        with on("Windows"):
+            self.assertEqual(self.runs(sign_in)[0], [["cmd.exe", "/k", program, "auth", "login"]])
+        with on("macOS"):
+            (opened, f), = self.runs(sign_in)[0]
+            self.addCleanup(Path(f).unlink, missing_ok=True)
+            self.assertEqual((opened, f.endswith(".command"), Path(f).read_text(encoding="utf-8").splitlines()[-1].endswith(" auth login")), ("open", True, True))
+            if not NT:   # as Terminal runs it
+                self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o700, "nobody else may change what is run")
+                subprocess.run([f], check=True, timeout=30)
+                self.assertEqual(((self.tmp / "the bin" / "said").read_text(), os.path.exists(f)), ("auth login\n", False))
+        with on("Linux"):
+            with mock.patch.object(shutil, "which", {"konsole": "/usr/bin/konsole"}.get):
+                (args,), _ = self.runs(sign_in)
+            self.assertEqual(args[:4], ["konsole", "-e", "sh", "-c"])
+            if not NT:
+                (self.tmp / "the bin" / "said").unlink()
+                subprocess.run(args[2:], check=True, input=b"\n", capture_output=True, timeout=30)   # Return closes the window
+                self.assertEqual((self.tmp / "the bin" / "said").read_text(), "auth login\n")
+            with mock.patch.object(shutil, "which", lambda name: None):
+                self.assertFalse(studio_system.in_a_terminal([program]), "the studio then says what to run")
+
+    def test_a_command_line_that_was_typed(self):   # for the owner's own model
+        with on("Windows"):
+            self.assertEqual(studio_system.words(r'"C:\Program Files\llama\server.exe" -m C:\models\a.gguf'), [r"C:\Program Files\llama\server.exe", "-m", r"C:\models\a.gguf"])
+        with on("macOS"):
+            self.assertEqual(studio_system.words(r"""~/llama/server -m "/Volumes/My Disk/a.gguf" --name 'My model' /a\ b"""),
+                             [os.path.expanduser("~/llama/server"), "-m", "/Volumes/My Disk/a.gguf", "--name", "My model", "/a b"])
+
+    def test_a_program_is_stopped_with_all_that_it_started(self):   # npm's codex is a script that starts the real one, which went on working after Stop
+        said = self.tmp / "said"
+        inner = "import time\nwhile True:\n    open(%r, 'a').write('x')\n    time.sleep(0.1)" % str(said)
+        outer = "import subprocess, sys\nsubprocess.run([sys.executable, '-c', %r])" % inner
+        proc = subprocess.Popen([sys.executable, "-c", outer], start_new_session=True)
+        self.addCleanup(studio_ai._kill_tree, proc)
+        for _ in range(200):
+            if said.exists():
+                break
+            time.sleep(0.1)
+        studio_ai._kill_tree(proc)
+        proc.wait(timeout=20)
+        time.sleep(0.5)
+        size = said.stat().st_size
+        time.sleep(1)
+        self.assertEqual(said.stat().st_size, size, "what it had started is still at work")
+
+    @unittest.skipIf(NT, "on Windows all of them are ended by force, whatever group they are in")
+    def test_an_engine_is_asked_to_end_what_it_runs(self):   # Codex gives each command a group of its own: by force alone, Stop never reached those
+        said = self.tmp / "said"
+        inner = "import time\nwhile True:\n    open(%r, 'a').write('x')\n    time.sleep(0.1)" % str(said)
+        engine = ("import subprocess, sys, time\np = subprocess.Popen([sys.executable, '-c', %r], start_new_session=True)\n"
+                  "try:\n    time.sleep(60)\nexcept KeyboardInterrupt:\n    p.kill()\n" % inner)
+        deaf = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nopen(%r, 'w').close()\ntime.sleep(60)" % str(self.tmp / "deaf")
+        for program, there, secs in ((engine, said, 4), (deaf, self.tmp / "deaf", 9)):   # and one that takes no notice is ended all the same
+            proc = subprocess.Popen([sys.executable, "-c", program], start_new_session=True)
+            self.addCleanup(lambda p=proc: (p.kill(), p.wait()))
+            for _ in range(200):
+                if there.exists():
+                    break
+                time.sleep(0.1)
+            began = time.monotonic()
+            studio_ai._kill_tree(proc)
+            proc.wait(timeout=5)
+            self.assertLess(time.monotonic() - began, secs)
+        size = said.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(said.stat().st_size, size, "what the engine ran is still at work")
+
+    @unittest.skipIf(NT, "see _kill_tree")
+    def test_stop_never_reaches_the_studio_itself(self):
+        proc = subprocess.Popen(["sleep", "30"])   # in the studio's own group
+        studio_ai._kill_tree(proc)
+        self.assertEqual(proc.wait(timeout=10), -9)
+
+    # ---- the key of the owner's own model
+
+    def test_a_key_is_kept_for_this_person_only(self):
+        f = self.tmp / "studio-secrets.json"
+        with mock.patch.object(studio_engines, "SECRETS_FILE", f):
+            for old in (f, f.with_name(f.name + ".studio-tmp")):   # there before, and open to everybody
+                old.write_text("{}", encoding="utf-8")
+                old.chmod(0o644)
+            studio_engines.set_secret({}, "own_llm_key", "made-up-key")
+            self.assertEqual(studio_engines.get_secret({}, "own_llm_key"), "made-up-key")
+            if NT:
+                self.assertNotIn(b"made-up-key", f.read_bytes())
+                self.assertNotIn(base64.b64encode(b"made-up-key"), f.read_bytes(), "sealed, and not only written in another way")
+            else:
+                self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
+            f.write_text(json.dumps({"own_llm_key": {"dpapi": "AAAA"}}), encoding="utf-8")   # a studio's folder that was copied over from a PC
+            with on("macOS"):
+                self.assertEqual((studio_engines.get_secret({}, "own_llm_key"), studio_engines.has_secret({}, "own_llm_key")), ("", False), "it asks for the key again")
+
+    # ---- names and files
+
+    def sandbox(self):
+        before = dict(studio.SETTINGS)
+        self.addCleanup(lambda: (studio.SETTINGS.clear(), studio.SETTINGS.update(before)))
+        studio.SETTINGS.update(_sandbox=True, _projects_dir=str(self.tmp / "projects"))
+        studio.SETTINGS.pop("_port", None)
+
+    def test_names_that_are_one_on_a_mac(self):
+        """To a Mac an é is also an e with its accent after it. A project with both failed there: the second file was already there."""
+        self.sandbox()
+        one, two = "Caf\u00e9.html", "Cafe\u0301.html"
+        made = sample.write_zip(self.tmp / "Names.zip", {"project/" + one: b"one", "project/" + two: b"two"})
+        with on("macOS"):
+            r = studio.import_zip(str(made))
+        self.assertEqual((r["added"], r["failed"]), (["Names"], []))
+        self.assertEqual({p.read_bytes() for p in studio.project_root("Names").iterdir()}, {b"one", b"two"})
+        self.assertEqual([x["to"] for x in r["renamed"]], ["Names/Cafe\u0301 (2).html"])
+
+    @unittest.skipIf(NT, "the limit is another one on Windows")
+    def test_a_name_that_is_too_long(self):
+        self.sandbox()
+        made = sample.write_zip(self.tmp / "Long.zip", {"project/index.html": b"x", "project/%s.html" % ("long " * 60): b"y"})
+        why = studio.import_zip(str(made))["failed"][0]["why"]
+        self.assertRegex(why, r"^the name of long long .*\.html is too long for %s; a shorter one helps$" % studio_system.NAME)
+
+    @unittest.skipIf(NT, "on Windows a path is pasted with its double quotes, and the home page takes those off")
+    def test_a_path_that_was_pasted(self):
+        """Finder copies a path with a space in it in quotes, and the names of these ZIPs have spaces. Terminal has a \\ before the space."""
+        self.sandbox()
+        there = sample.write_zip(self.tmp / "It's my poster.zip", sample.POSTER)
+        with mock.patch.dict(os.environ, HOME=str(self.tmp)):
+            for typed in (str(there), "'%s/It'\\''s my poster.zip'" % self.tmp, '"%s"' % there, str(there).replace("'", "\\'").replace(" ", "\\ "), "~/It's my poster.zip", "~/It\\'s\\ my\\ poster.zip"):
+                with self.subTest(typed):
+                    self.assertEqual(studio_system.typed_path(typed), str(there))
+            self.assertEqual(studio.import_zip("~/It's my poster.zip")["added"], ["It's my poster"])
+            self.assertEqual(studio.clean_setting("claude_path", " '%s' " % (self.tmp / "my programs" / "claude")), str(self.tmp / "my programs" / "claude"))
+        self.assertEqual(studio_system.typed_path("no such.zip"), "no such.zip")
+
+    def test_a_zip_that_safari_has_unpacked(self):
+        """Safari leaves the folder and puts the ZIP in the Trash. Finder makes a ZIP of the folder again, with the folder in it and its own notes."""
+        self.sandbox()
+        (self.tmp / "Claude Design projects").mkdir()
+        for system, more in (("macOS", "choose Compress"), ("Linux", "brings in ZIPs")):
+            with on(system), self.assertRaisesRegex(studio.StudioError, "That is a folder.*" + more):
+                studio.import_zip(str(self.tmp / "Claude Design projects"))
+        again = {"Claude Design projects/" + k: v for k, v in sample.several({"Menu": sample.POSTER, "Poster": sample.POSTER}).items()}
+        again.update({"Claude Design projects/.DS_Store": b"x", "__MACOSX/Claude Design projects/._Menu": b"x"})
+        r = studio.import_zip(str(sample.write_zip(self.tmp / "Claude Design projects.zip", again)))
+        self.assertEqual((sorted(r["added"]), r["left"], r["failed"]), (["Menu", "Poster"], [], []))
+        one = sample.write_zip(self.tmp / "Spring poster.zip", {"Spring poster/" + k: v for k, v in sample.POSTER.items()})
+        self.assertEqual(studio.import_zip(str(one))["added"], ["Spring poster"])
+
+    def test_a_mac_that_was_told_not_to_let_terminal_in(self):
+        self.sandbox()
+        made = sample.write_zip(self.tmp / "Poster.zip", sample.POSTER)
+        with mock.patch.object(studio.zipfile, "ZipFile", side_effect=PermissionError(1, "Operation not permitted")):
+            for system, says in (("macOS", "Files and Folders"), ("Windows", "This ZIP cannot be opened"), ("Linux", "This ZIP cannot be opened")):
+                with on(system), self.assertRaisesRegex(studio.StudioError, says):
+                    studio.import_zip(str(made))
+
+    def test_what_a_macs_finder_leaves_is_no_file_of_the_project(self):   # it changes them while an AI works, which then seemed to have done it
+        self.sandbox()
+        root = self.tmp / "projects" / "Demo"
+        for f in ("index.html", ".DS_Store", "media/.DS_Store"):
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_bytes(b"x")
+        for system, there in (("macOS", ["index.html"]), ("Linux", [".DS_Store", "index.html", "media/.DS_Store"])):
+            with on(system):
+                self.assertEqual((sorted(f["path"] for f in studio.tree("Demo")), sorted(studio_ai._files_now(root))), (there, there), system)
+                with studio.zipfile.ZipFile(studio.io.BytesIO(studio.export_zip("Demo"))) as z:
+                    self.assertEqual(sorted(z.namelist()), ["project/" + f for f in there], system)
+
+    @unittest.skipIf(NT, "a link needs special rights on Windows")
+    def test_the_projects_folder_may_be_a_link(self):   # to another disk. The owner's own model could not list one folder of a project then
+        (self.tmp / "disk").mkdir()
+        (self.tmp / "projects").symlink_to(self.tmp / "disk")
+        self.sandbox()
+        studio.import_zip(str(sample.write_zip(self.tmp / "Poster.zip", sample.POSTER)))
+        root = studio.project_root("Poster")
+        for folder, there in (("", ["index.html (1 KB)", "media/logo.svg (1 KB)", "styles/base.css (1 KB)"]), ("media", ["media/logo.svg (1 KB)"])):
+            said = studio_ai._llm_tool({"root": root, "req": {}, "job": {}, "settings": {}}, "list_files", {"folder": folder})[0]
+            self.assertEqual(sorted(said.splitlines()), there)
+        self.assertEqual(studio.rename("Poster", "index.html", "start.html"), {"path": "start.html"})
+        self.assertIn(b"data:image/svg+xml", studio.export_standalone("Poster", "start.html").encode("utf-8"))
+
+    def test_two_projects_that_differ_in_a_capital_letter(self):   # on Linux they are two, and a page that is pictured reaches its own only
+        page = types.SimpleNamespace(server=types.SimpleNamespace(project="Demo", refused=[]), path="/p/demo/x.html", headers={}, not_while_pictured=mock.Mock(side_effect=studio.StudioError("no")))
+        for system, same in (("Windows", True), ("macOS", True), ("Linux", False)):
+            with self.subTest(system), on(system):
+                studio.Handler.own_project(page, "Demo")
+                with contextlib.nullcontext() if same else self.assertRaises(studio.StudioError):
+                    studio.Handler.own_project(page, "demo")
+                self.assertEqual(studio_ai._key(self.tmp / "Demo") == studio_ai._key(self.tmp / "demo"), same)
+
+    def test_a_refusal_names_the_system(self):
+        for system in ("Windows", "macOS", "Linux"):
+            with on(system):
+                self.assertEqual(studio.Handler.refused_by_the_system(OSError(13, "Permission denied", "folder/page.html")), system + " could not do that: Permission denied (page.html)")
+
+    def test_a_mac_whose_python_has_no_certificates(self):
+        why = urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1006)")
+        with mock.patch.object(studio_skills.urllib.request, "urlopen", side_effect=why):
+            with on("macOS"), self.assertRaisesRegex(studio_skills.SkillError, "double-click Install Certificates.command"):
+                studio_skills.github_list("someone/skills")
+            with on("Linux"), self.assertRaisesRegex(studio_skills.SkillError, "Could not reach GitHub"):
+                studio_skills.github_list("someone/skills")
+
+    def test_nobody_is_asked_for_the_computers_name(self):   # a Mac can take half a minute to say it, each time the studio starts to listen
+        with on("macOS"), mock.patch.object(socket, "getfqdn", self.fail):
+            server = studio.StudioServer(("127.0.0.1", 0), studio.Handler)
+        self.addCleanup(server.server_close)
+        self.assertEqual((server.server_name, server.server_port), server.server_address)
+
+    # ---- the start files, on the system the tests run on
+
+    def studio_of_its_own(self):
+        """The program in a folder of its own, with a port of its own: a start file starts the studio itself there, and no sandbox."""
+        to = self.tmp / "Design Studio"
+        to.mkdir()
+        for p in ROOT.iterdir():
+            if p.suffix in (".py", ".pyw", ".command"):
+                shutil.copy2(p, to / p.name)
+        for folder in ("app", "prompts", "starters"):
+            shutil.copytree(ROOT / folder, to / folder)
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        (to / "studio-settings.json").write_text(json.dumps({"port": port, "engine": "queue"}), encoding="utf-8")
+        self.addCleanup(self.quit, port)
+        return to, port, dict(os.environ, STUDIO_NO_WINDOWS="1", PYTHONDONTWRITEBYTECODE="1")
+
+    @staticmethod
+    def ping(port, secs=0.0):
+        end = time.monotonic() + secs
+        while True:
+            try:
+                with urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+            except OSError:
+                if time.monotonic() >= end:
+                    return None
+                time.sleep(0.2)
+
+    def quit(self, port):
+        """What the Quit button does. Whether the studio is gone after it."""
+        try:
+            urlopen(Request("http://127.0.0.1:%d/api/shutdown" % port, data=b"{}", headers={"X-Studio": "1"}), timeout=10).close()
+        except OSError:
+            pass
+        for _ in range(100):
+            if not self.ping(port):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_the_launcher_starts_it_once_and_quit_ends_it(self):
+        to, port, env = self.studio_of_its_own()
+        launch = lambda: subprocess.run([sys.executable, "launch.pyw"], cwd=to, env=env, timeout=60, check=True)
+        launch()
+        first = self.ping(port, 20)
+        self.assertEqual((first["app"], first["port"]), ("design-studio", port), (to / "studio.log").read_text(encoding="utf-8"))
+        launch()
+        self.assertEqual(self.ping(port), first, "the one that runs is opened again, and no second one is started")
+        self.assertTrue(self.quit(port))
+        for _ in range(50):   # it tidies up at its end
+            if not (to / ".runtime.json").exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse((to / ".runtime.json").exists())
+
+    @unittest.skipIf(NT, "Windows has Start Design Studio.bat")
+    def test_the_start_file_for_a_mac_and_linux(self):
+        to, port, env = self.studio_of_its_own()
+        start = to / "Start Design Studio.command"
+        start.chmod(0o755)
+        self.program("bin/python3", 'exec "%s" "$@"\n' % sys.executable)
+        proc = subprocess.Popen([str(start)], cwd="/", env=dict(env, PATH="%s:%s" % (self.tmp / "bin", env["PATH"])), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdout.close()))
+        self.assertEqual((self.ping(port, 20) or {}).get("port"), port)
+        self.assertTrue(self.quit(port))
+        self.assertEqual(proc.wait(timeout=20), 0)
+
+    # ---- for real, on a computer that nobody sits at
+
+    def comes(self, there, what):
+        end = time.monotonic() + 90
+        while not there():
+            self.assertLess(time.monotonic(), end, "waited in vain for " + what)
+            time.sleep(0.2)
+
+    @unittest.skipUnless(os.environ.get("STUDIO_TEST_WINDOWS"), "it would open the browser and a terminal on this computer")
+    def test_windows_open_for_real(self):
+        asked = []
+
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        for page, window in (("/a-window", True), ("/a-tab", False)):
+            studio_system.show(studio_system.find_browser(), "http://127.0.0.1:%d%s" % (server.server_port, page), window)
+            self.comes(lambda: page in asked, page)
+        said = self.tmp / "the bin" / "said"
+        self.assertTrue(studio_system.in_a_terminal([self.program("the bin/it's claude", 'echo "$1 $2" > "$(dirname "$0")/said"\n'), "auth", "login"]))
+        self.comes(lambda: said.exists() and said.read_text() == "auth login\n", "the sign-in in a terminal")
+
+    @unittest.skipUnless(os.environ.get("STUDIO_TEST_WINDOWS") and sys.platform == "darwin", "it would open Terminal on a Mac")
+    def test_a_double_click_on_the_start_file(self):
+        to, port, _ = self.studio_of_its_own()
+        subprocess.run(["open", str(to / "Start Design Studio.command")], check=True, timeout=30)
+        self.comes(lambda: self.ping(port), "the studio")
+        self.assertTrue(self.quit(port))
+
+    # ---- the start file's own words
+
+    @unittest.skipIf(NT, "Windows has Start Design Studio.bat")
+    def test_the_start_file_says_which_python_it_needs(self):
+        to, _, env = self.studio_of_its_own()
+        self.program("old/python3", "exit 1\n")   # an older one: it says no when it is asked
+        for tool in ("dirname", "uname"):
+            (self.tmp / "old" / tool).symlink_to(shutil.which(tool))
+        r = subprocess.run(["/bin/sh", str(to / "Start Design Studio.command")], env=dict(env, PATH=str(self.tmp / "old")), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.returncode, "needs Python 3.10 or newer" in r.stdout), (1, True), r)
+
+    def test_the_start_file_can_be_started(self):   # it is one line of the repository that says so, and a Windows PC doesn't show it
+        if not (ROOT / ".git").exists() or not shutil.which("git"):
+            self.skipTest("not a Git checkout")
+        r = subprocess.run(["git", "-c", "safe.directory=*", "ls-files", "-s", "Start Design Studio.command"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        if r.returncode:
+            self.skipTest("Git can't read this checkout")
+        self.assertTrue(r.stdout.startswith("100755 "), r)
+        self.assertNotIn(b"\r", (ROOT / "Start Design Studio.command").read_bytes(), "with Windows line ends no shell would run it")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

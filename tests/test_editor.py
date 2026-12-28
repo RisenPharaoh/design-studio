@@ -4,11 +4,13 @@ what they say, and nothing on the screen is cut off.
 It uses the second studio and the browser of tests/test_look.py (a sandbox on a temporary folder, and the PC's Edge or Chrome without a
 window). Your projects, settings and running studio are never touched.
 
-Run it from PowerShell (Edge's headless mode does not start from Git Bash), in about four minutes:
+Run it from PowerShell (Edge's headless mode does not start from Git Bash), or in any terminal on a Mac or on Linux, in about four minutes:
     py -3 -B tests\\test_editor.py
+    python3 -B tests/test_editor.py
 """
 import json
 import re
+import sys
 import time
 import unittest
 
@@ -58,9 +60,11 @@ class Hands(Browser):
         self.cmd("Input.insertText", text=text)
 
     def press(self, name, ctrl=False, text=None):
-        """A key, with Ctrl or with the letter it types."""
-        code = dict(key=name, windowsVirtualKeyCode=self.VK.get(name) or 191, nativeVirtualKeyCode=self.VK.get(name) or 191, modifiers=2 if ctrl else 0)
-        self.cmd("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", **dict(code, **({"text": text} if text else {})))
+        """A key, with Ctrl (on a Mac with ⌘) or with the letter it types."""
+        mac = sys.platform == "darwin"
+        code = dict(key=name, modifiers=0 if not ctrl else 4 if mac else 2, **self.number(self.VK.get(name) or 191))
+        more = {"text": text} if text else {"commands": ["selectAll"]} if mac and ctrl and name == "a" else {}   # there it comes from the browser's menu, and here is none
+        self.cmd("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", **dict(code, **more))
         self.cmd("Input.dispatchKeyEvent", type="keyUp", **code)
         time.sleep(0.3)
 
@@ -549,8 +553,8 @@ class NothingIsLost(Editor):
         b.wait("!document.querySelector('#modal').hidden", "the question")
         time.sleep(0.5)
         b.key("Escape")
-        b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied'", "the change, still shown")
-        self.assertEqual((b.at(), b.js(self.ITALIC)), (["Fair poster.html"] * 2, "italic"))
+        b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, still shown")
+        self.assertEqual(b.at(), ["Fair poster.html"] * 2)
 
     def test_back_after_a_link_in_the_page(self):   # Back moves the page in the frame by itself then
         b, project = self.b, self.project(**{"Fair poster.html": SHEET.replace("Free entry", '<a href="Programme.html">Programme</a>'), "Programme.html": SHEET})
@@ -834,7 +838,7 @@ class SlidesAndAnimations(Editor):
         head, tail = text.split("<section")[0], text.rsplit("</section>", 1)[1]
         for three in (["<section><h2>%s</h2></section>" % w for w in ("Welcome", "The budget", "Questions")], ['<section><img src="%s.png"></section>' % w for w in ("one", "two", "three")]):
             (self.folder / page).write_text(head + "".join(three) + tail, encoding="utf-8")
-            b.wait("/Slide . of 3/.test(document.querySelector('#kindBar').textContent)", "the three slides")
+            b.wait("/Slide . of 3/.test(document.querySelector('#kindBar').textContent) && document.querySelector('#frame').contentDocument.body.innerHTML.includes(%s)" % json.dumps(three[1][9:-10]), "the three slides")   # (there were three before)
             time.sleep(1)
             b.js("document.querySelector('#frame').contentDocument.querySelector('deck-stage').goTo(1)")
             b.wait("/Slide 2 of 3/.test(document.querySelector('#kindBar').textContent)", "the second")
@@ -937,12 +941,11 @@ class WhereThingsAre(Editor):
         for page in ("Fair poster", "Programme", "Stall map"):
             b.js("[...document.querySelectorAll('#pageList .pl-item')].find(x => x.querySelector('.pl-name').textContent.startsWith(%s)).click()" % json.dumps(page))
             b.wait("(() => { const d = document.querySelector('#frame').contentDocument; return d && decodeURIComponent(d.location.pathname).includes(%s) && d.getElementById('__studio_layer'); })()" % json.dumps(page), page)
-        seen = []
-        for _ in range(3):
+        for page in ("Programme.html", "Fair poster.html", ""):
             b.js("history.back()")
+            self.until(lambda: b.at()[0] == page, "one step back, to " + (page or "the project's own page"))
             time.sleep(1.5)
-            seen.append(b.js("decodeURIComponent(location.hash).split('/').slice(3).join('/')"))
-        self.assertEqual(seen, ["Programme.html", "Fair poster.html", ""])
+            self.assertEqual(b.at()[0], page, "and it stays there")
         self.assertTrue(b.js("document.querySelector('#frameWrap').hidden"), "the project's own page is there")
 
     def test_a_comment_stays_with_the_words_it_was_written_on(self):   # when a part before it was deleted, its pin went to the next one
@@ -1150,7 +1153,7 @@ class WhereThingsAre(Editor):
         b.size(1366, 768)
         try:
             b.editor(LONG, project)
-            self.assertEqual(b.js("(() => { const f = document.querySelector('#crumbs .file').getBoundingClientRect(), a = document.querySelector('#crumbs a').getBoundingClientRect(), u = document.querySelector('#undoBtn').getBoundingClientRect(); return [f.width >= 100, a.width >= 100, f.right <= u.left]; })()"), [True] * 3)
+            self.assertEqual(b.js("(() => { const f = document.querySelector('#crumbs .file').getBoundingClientRect(), a = document.querySelector('#crumbs a').getBoundingClientRect(), u = document.querySelector('#undoBtn').getBoundingClientRect(); return [f.width >= 100, a.width >= %d, f.right <= u.left]; })()" % (100 if sys.platform == "win32" else 60)), [True] * 3)   # (the type of some Linux is wider)
         finally:
             b.size(1440, 900)
         b.editor("Fair poster.html", project)

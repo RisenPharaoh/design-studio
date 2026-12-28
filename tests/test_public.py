@@ -5,14 +5,16 @@ drive it through its HTTP API the way the editor does, and stop it. Your project
 never touched. Claude Code, Codex and a local model server are stand-ins (tests/fake_claude.py, tests/fake_codex.py
 and FakeLLM below).
 
-Run from PowerShell (Edge's headless mode does not start from Git Bash):
+Run from PowerShell (Edge's headless mode does not start from Git Bash), or in any terminal on a Mac or on Linux:
     py -3 -B tests\\test_public.py
+    python3 -B tests/test_public.py
 """
 import io
 import json
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -32,6 +34,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from test_archives import Archives, Files, sample  # noqa: F401 - the archive tests run with these
+from test_systems import Systems  # noqa: F401 - and what differs between Windows, a Mac and Linux
 
 ROOT = Path(__file__).resolve().parent.parent
 DS = "Sample Design System"
@@ -55,10 +58,15 @@ def make_design_system(folder):
 
 def make_stand_in(folder, script, name):
     """An .exe stand-in: Python's own script launcher (from pip's distlib) with the script appended, so long prompts
-    reach it whole, as they would reach the real program."""
+    reach it whole, as they would reach the real program. On a Mac and on Linux a line of shell does that."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        exe = folder / name
+        exe.write_text('#!/bin/sh\nexec %s -I %s "$@"\n' % (shlex.quote(sys.executable), shlex.quote(str(ROOT / "tests" / script))), encoding="utf-8")
+        exe.chmod(0o755)
+        return exe
     import pip
     stub = Path(pip.__file__).parent / "_vendor" / "distlib" / ("t64-arm.exe" if "ARM" in os.environ.get("PROCESSOR_ARCHITECTURE", "") else "t64.exe")
-    folder.mkdir(parents=True, exist_ok=True)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.write(ROOT / "tests" / script, "__main__.py")
@@ -68,11 +76,12 @@ def make_stand_in(folder, script, name):
 
 
 def setUpModule():
-    tmp = Path(tempfile.mkdtemp(prefix="design-studio-public-test-"))
+    tmp = Path(tempfile.mkdtemp(prefix="design-studio-public-test-")).resolve()   # a Mac's temp folder lies behind a link, and Windows can give a short name for it
     S["tmp"], S["projects"] = tmp, tmp / "projects"
     make_design_system(S["projects"] / DS)
-    S["fake_claude"] = make_stand_in(tmp / "fake", "fake_claude.py", "claude.exe")
-    S["fake_codex"] = make_stand_in(tmp / "fake-codex", "fake_codex.py", "codex.exe")
+    ending = ".exe" if os.name == "nt" else ""
+    S["fake_claude"] = make_stand_in(tmp / "fake", "fake_claude.py", "claude" + ending)
+    S["fake_codex"] = make_stand_in(tmp / "fake-codex", "fake_codex.py", "codex" + ending)
     settings = ROOT / "studio-settings.json"
     S["settings_before"] = settings.read_bytes() if settings.exists() else None
     env = dict(os.environ, FAKE_CLAUDE_LOG=str(tmp / "fake-claude.log"), FAKE_CODEX_LOG=str(tmp / "fake-codex.log"),
@@ -113,7 +122,8 @@ def tearDownModule():
     if "Traceback" in log:
         print("\nServer errors during the run:\n" + log[-4000:])
     shutil.rmtree(S["tmp"], ignore_errors=True)
-    for p in Path(tempfile.gettempdir()).glob("design-studio-render-profile-%s-*" % S["base"].rsplit(":", 1)[1]):   # the profiles of its picture browser
+    import studio_system
+    for p in studio_system.own_folder().glob("design-studio-render-profile-%s-*" % S["base"].rsplit(":", 1)[1]):   # the profiles of its picture browser
         shutil.rmtree(p, ignore_errors=True)
 
 
@@ -285,7 +295,7 @@ class T1Basics(unittest.TestCase):
         for _ in range(40):
             with socket.create_connection(("127.0.0.1", port)) as s:
                 s.sendall(b"GET /api/thumb?project=none&path=none.html HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))   # it hangs up at once
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))   # it hangs up at once
         time.sleep(1)
         self.assertNotIn("Exception occurred", (S["tmp"] / "server.log").read_text(encoding="utf-8", errors="replace"))
 
@@ -470,13 +480,18 @@ class T5Engines(unittest.TestCase):
         self.assertTrue(get("engine")["claude-code"]["old"], "Settings says 'Too old', not 'Ready'")
 
     def test_claude_code_from_npm(self):
-        """npm installs a claude.cmd. Windows would hand its arguments to the command shell, so the studio starts the program behind it."""
+        """npm installs a claude.cmd. Windows would hand its arguments to the command shell, so the studio starts the program behind it. On a Mac
+        and on Linux it installs a link to the program."""
         npm = S["tmp"] / "npm"
         npm.mkdir(exist_ok=True)
-        (npm / "claude.cmd").write_text('@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n'
-                                        '"%dp0%\\..\\fake\\claude.exe"   %*\r\n', encoding="ascii", newline="")
+        start = npm / ("claude.cmd" if os.name == "nt" else "claude")
+        if os.name != "nt":
+            start.symlink_to(S["fake_claude"])
+        else:
+            start.write_text('@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n'
+                             '"%dp0%\\..\\fake\\claude.exe"   %*\r\n', encoding="ascii", newline="")
         os.utime(S["fake_claude"], (time.time() + 120, time.time() + 120))   # the test before had it say another version
-        post("settings", {"claude_path": str(npm / "claude.cmd"), "engine": "claude-code"})
+        post("settings", {"claude_path": str(start), "engine": "claude-code"})
         self.assertEqual(get("engine", fresh="1")["claude-code"]["note"], "ready (version 2.1.353)")
         root = S["projects"] / "B&B"
         (root / ".claude").mkdir(parents=True)
@@ -495,8 +510,9 @@ class T5Engines(unittest.TestCase):
             self.assertEqual((c["sources"], c["add"], c["tools"][-1]), ("user", str(root), rule), "every start arrives whole")
         self.assertEqual(sorted(p.name for p in root.iterdir() if "made-by" in p.name), [], "and nothing in it is run")
         self.assertIn("`%s`" % (root / "AGENTS.md"), disk("B&B", ".studio/requests/%s.md" % req["id"]), "its rules are named where there is no CLAUDE.md")
-        (npm / "claude.cmd").write_text('@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\cli.js" %*\r\n', encoding="ascii", newline="")
-        self.assertNotEqual(get("engine", fresh="1")["claude-code"]["path"], str(npm / "claude.cmd"), "never the .cmd itself")
+        if os.name == "nt":
+            start.write_text('@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\cli.js" %*\r\n', encoding="ascii", newline="")
+            self.assertNotEqual(get("engine", fresh="1")["claude-code"]["path"], str(start), "never the .cmd itself")
         post("undo", {"project": PROJECT, "path": PAGE})
 
     def test_a_pages_web_research(self):
@@ -615,7 +631,9 @@ class T8Pictures(unittest.TestCase):
         """Edge would sign a new profile in with the PC's Microsoft account, and sync the owner's history and passwords into it."""
         sys.path.insert(0, str(ROOT))
         import studio_render
-        self.assertLessEqual({"--disable-sync", "--allow-browser-signin=false", "--disable-features=msImplicitSignin"}, set(studio_render.kept_apart("http://127.0.0.1:1/")))
+        apart = studio_render.kept_apart("http://127.0.0.1:1/")
+        self.assertLessEqual({"--disable-sync", "--allow-browser-signin=false"}, set(apart))
+        self.assertEqual([x.split(",")[0] for x in apart if "disable-features" in x], ["--disable-features=msImplicitSignin"], "in one option: of two, the browser takes the last")
 
     def test_a_page_gets_little_while_it_is_pictured(self):
         """Its scripts run while the studio takes the picture: they get their own project, what a page may save, and little more."""
@@ -675,6 +693,14 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
         pictures = [slides.read(n) for n in slides.namelist() if n.startswith("ppt/media/")]
         self.assertIn(own, pictures)
         self.assertNotIn(others, pictures)
+
+    def test_a_3d_page_has_its_picture(self):
+        """What draws it is the browser's 3D part, and that has to do without a graphics card here. Each system has a way of its own for that."""
+        (S["projects"] / PROJECT / "three-d.html").write_text("<!DOCTYPE html><title>3D</title><body style='margin:0'><canvas id='c' width='300' height='200' style='display:block'></canvas><script>const g = document.getElementById('c')"
+                                                              ".getContext('webgl', {preserveDrawingBuffer: true}); g.clearColor(46 / 255, 125 / 255, 50 / 255, 1); g.clear(g.COLOR_BUFFER_BIT);</script>", encoding="utf-8")
+        w, h, colour = png_pixel(get_bytes("export/element", project=PROJECT, path="three-d.html", css="#c", w=300, h=200), 300, 200)
+        self.assertEqual((w, h), (600, 400))
+        self.assertLess(max(abs(a - b) for a, b in zip(colour, (46, 125, 50))), 4, colour)
 
     def test_a_picture_is_cut_to_size(self):
         import studio_render
@@ -893,6 +919,10 @@ class T8Paper(unittest.TestCase):
             self.assertEqual(first, last, name)
             self.assertAlmostEqual(first[0], first[1], delta=2, msg=name)
 
+    def test_a_page_is_measured_in_a_window_of_its_own_size(self):   # with the window's frame, which is not the same on every system
+        made = self.printed([("size", "<meta name='studio-preview' content='1100x700'><p id='size'></p><script>onbeforeprint = () => { size.textContent = innerWidth + 'x' + innerHeight; }</script>")])
+        self.assertEqual(made["size"]["pages"][0]["words"], "1100x700")
+
     def test_the_studios_own_formats(self):
         for kind, sizes in (("animation", [(1280, 720)]), ("social", [(1080, 1080), (1080, 1351), (1080, 1920)]), ("document", [(816, 1056)])):
             page = post("designs/new", {"project": PROJECT, "name": "Paper " + kind, "kind": kind})["path"]
@@ -1037,15 +1067,18 @@ class T9OnACanvas(unittest.TestCase):
     def test_a_page(self):
         def one(style):
             return "<section class='page' style='%s;%s'></section>" % (style, self.BOX)
+        self.page("t9-wide.html", one("height:240px"))
+        wide = get("measure", project=PROJECT, path="t9-wide.html")["measure"]["window"]   # on Windows the window has a frame at its sides, on Linux it has none
+        self.assertIn(wide, (1576,) if os.name == "nt" else range(1400, 1601))
         for name, body, w, h, foot in (("moved", "<div style='transform:translate(120px,90px)'>" + one("width:612px;height:792px") + "</div>", 612, 792, 752),
                                        ("held-where-it-was", "<div style='will-change:transform'>" + one("width:360px;height:240px") + "</div>", 360, 240, 200),
                                        ("its-own-scale", one("width:360px;height:240px;transform:scale(.5);transform-origin:0 0"), 180, 120, 100),
                                        ("turned", "<div style='padding:80px'>" + one("width:360px;height:240px;transform:rotate(-4deg)") + "</div>", 360, 240, 200),
                                        ("as-wide-as-its-column", "<main style='max-width:900px;padding:30px'>" + one("height:240px;min-width:100%") + "</main>", 900, 240, 200),
                                        ("with-room-around-its-words", "<main style='max-width:900px'>" + one("box-sizing:content-box!important;height:200px;padding:0 60px") + "</main>", 900, 240, 200),
-                                       ("half-as-wide-as-the-window", one("width:50vw;max-width:90%;height:240px"), 788, 240, 200),
-                                       ("zoomed", "<div style='zoom:.75'>" + one("height:240px") + "</div>", 1576, 180, 150),
-                                       ("as-high-as-its-row", "<div style='display:flex'>" + one("flex:1") + "<section class='page' style='flex:1;height:300px'></section></div>", 788, 300, 260),
+                                       ("half-as-wide-as-the-window", one("width:50vw;max-width:90%;height:240px"), wide // 2, 240, 200),
+                                       ("zoomed", "<div style='zoom:.75'>" + one("height:240px") + "</div>", wide, 180, 150),
+                                       ("as-high-as-its-row", "<div style='display:flex'>" + one("flex:1") + "<section class='page' style='flex:1;height:300px'></section></div>", wide // 2, 300, 260),
                                        ("half-as-high-as-its-stage", "<div style='height:600px;transform:translate(9px,9px)'>" + one("width:360px;height:50%") + "</div>", 360, 300, 260),
                                        ("with-a-padding-of-its-column", "<main style='width:800px'>" + one("box-sizing:content-box!important;width:600px;height:200px;padding:0 10%") + "</main>", 760, 240, 200),
                                        ("whose-first-part-has-a-margin", "<section class='page' style='width:360px;background:#999'><header style='margin-top:20px'><i style='display:block;margin:60px 0;height:240px;%s'></i></header></section>" % self.BOX, 360, 240, 200),
@@ -1065,7 +1098,7 @@ class T9OnACanvas(unittest.TestCase):
                                        ("on-a-canvas-that-moves-on-and-on", "<div id='c'>" + one("width:360px;height:240px") + "</div><script>let n = 0; const t = setInterval(() => {"
                                         " c.style.transform = 'translate(' + ++n + 'px,40px) scale(.5)'; if (n === 90) clearInterval(t); }, 8);</script>", 180, 120, 100),
                                        ("small-in-a-small-window", "<div id='c' style='width:1600px;height:900px;transform-origin:0 0'>" + one("width:800px;height:450px") + "</div>"
-                                        "<script>const f = () => { c.style.transform = 'scale(' + innerWidth / 8000 + ')'; }; f(); addEventListener('resize', f);</script>", 158, 89, 81)):
+                                        "<script>const f = () => { c.style.transform = 'scale(' + innerWidth / 8000 + ')'; }; f(); addEventListener('resize', f);</script>", round(wide / 10), round(wide * 450 / 8000), round(wide * 410 / 8000))):
             with self.subTest(name):
                 self.page("t9-page-%s.html" % name, body)
                 z = zipfile.ZipFile(io.BytesIO(get_bytes("export/png", project=PROJECT, path="t9-page-%s.html" % name, scale=1)))
@@ -1074,8 +1107,8 @@ class T9OnACanvas(unittest.TestCase):
                 self.assertEqual(self.corners(data, w, h), self.WHOLE)
                 self.assertEqual([png_pixel(data, w - 9, foot + d)[2] for d in (-3, 3)], [self.BLUE, self.GREEN], "at its own size: the strip at its foot begins where it should")
         slide = zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="t9-page-half-as-wide-as-the-window.html", editable=1))).read("ppt/media/image1.png")
-        self.assertEqual((png_pixel(slide, 0, 0)[:2], self.corners(slide, 1576, 480)), ((1576, 480), self.WHOLE), "the picture behind the text of an editable slide")
-        self.assertEqual([png_pixel(slide, 1560, 400 + d)[2] for d in (-3, 3)], [self.BLUE, self.GREEN], "and it is not stretched")
+        self.assertEqual((png_pixel(slide, 0, 0)[:2], self.corners(slide, wide, 480)), ((wide, 480), self.WHOLE), "the picture behind the text of an editable slide")
+        self.assertEqual([png_pixel(slide, wide - 16, 400 + d)[2] for d in (-3, 3)], [self.BLUE, self.GREEN], "and it is not stretched")
         slide = zipfile.ZipFile(io.BytesIO(get_bytes("export/pptx", project=PROJECT, path="t9-page-that-goes-by-its-window.html", editable=1))).read("ppt/media/image1.png")
         self.assertEqual(self.corners(slide, 788, 480), self.WHOLE, "and it goes by the same window")
 

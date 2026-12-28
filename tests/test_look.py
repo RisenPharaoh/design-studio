@@ -12,8 +12,9 @@ do: a dialog takes the keyboard and gives it back, a menu stays inside the windo
 page's own colors are all the Edit tab offers, a link to a project that is not there goes home. Your projects, settings and
 running studio are never touched.
 
-Run it from PowerShell (Edge's headless mode does not start from Git Bash), in under a minute:
+Run it from PowerShell (Edge's headless mode does not start from Git Bash), or in any terminal on a Mac or on Linux:
     py -3 -B tests\\test_look.py
+    python3 -B tests/test_look.py
 
 To try it on a changed or broken copy of the program: LOOK_TEST_ROOT=<folder>. To use another port: LOOK_TEST_PORT=<port>.
 """
@@ -42,12 +43,12 @@ PROJECT = "Sample Project"
 PAGE = "New page.dc.html"
 OTHER_PAGE = "Menu card"
 S = {}
-BROWSERS = [
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-]
+sys.path.insert(0, str(ROOT))
+try:
+    import studio_render   # the studio's own ways to find a browser, to run it and to stop it, on each system
+finally:
+    sys.path.remove(str(ROOT))
+KEPT_APART = studio_render.kept_apart("http://127.0.0.1:1/")
 # What the editor must have on each screen, by id. A change to the looks may move or restyle these, not remove them.
 ALWAYS = ["top", "homeBtn", "newDesignBtn", "fileActions", "phoneBtn", "themeBtn", "engineBadge", "quitBtn", "home", "workspace",
           "phoneBar", "modal", "modalTitle", "modalBody", "modalClose", "toasts"]
@@ -144,17 +145,6 @@ def call(method, path, body=None, timeout=60):
     return json.loads(raw.decode("utf-8"))
 
 
-def find_browser():
-    for b in BROWSERS:
-        if Path(b).is_file():
-            return b
-    for name in ("msedge", "chrome"):
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
-
-
 def make_design_system(folder):
     folder.mkdir(parents=True)
     (folder / "_ds_manifest.json").write_text(json.dumps({"namespace": "SampleSystem", "cards": [], "templates": []}), encoding="utf-8")
@@ -168,8 +158,8 @@ def make_design_system(folder):
 
 def start_studio():
     """The sandbox studio and its made-up project: only the tests that open a browser need them."""
-    S["browser"] = find_browser()
-    tmp = Path(tempfile.mkdtemp(prefix="design-studio-look-test-"))
+    S["browser"] = studio_render.find_browser({})
+    tmp = Path(tempfile.mkdtemp(prefix="design-studio-look-test-")).resolve()
     S["tmp"], S["proc"] = tmp, None
     make_design_system(tmp / "projects" / DS)
     env = dict(os.environ, STUDIO_NO_WINDOWS="1", STUDIO_SKILLS=str(tmp / "skills"))
@@ -210,7 +200,7 @@ def stop_studio():
         log = (S["tmp"] / "server.log").read_text(encoding="utf-8", errors="replace")
         if "Traceback" in log:
             print("\nServer errors during the run:\n" + log[-4000:])
-    for profile in Path(tempfile.gettempdir()).glob("design-studio-render-profile-%d-*" % S.get("port", 0)):   # where the studio pictures its pages
+    for profile in studio_render.studio_system.own_folder().glob("design-studio-render-profile-%d-*" % S.get("port", 0)):   # where the studio pictures its pages
         shutil.rmtree(profile, ignore_errors=True)
     shutil.rmtree(S["tmp"], ignore_errors=True)
 
@@ -223,17 +213,20 @@ def look_at(route):
     profile = S["tmp"] / ("browser-profile-%d" % int(time.time() * 1000))
     url = "http://127.0.0.1:%d/%s" % (S["port"], route)
     args = [S["browser"], "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-            "--disable-sync", "--allow-browser-signin=false", "--disable-infobars", "--user-data-dir=" + str(profile),
+            *KEPT_APART, "--user-data-dir=" + str(profile),
             "--window-size=1500,950", "--virtual-time-budget=9000", "--enable-logging=stderr", "--v=0", "--dump-dom", url]
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        out, err = proc.communicate(timeout=90)
-    except subprocess.TimeoutExpired:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)   # the browser and what it started
-        raise
+        if os.name == "nt":
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            try:
+                dump, log = (x.decode("utf-8", "replace") for x in proc.communicate(timeout=90))
+            except subprocess.TimeoutExpired:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)   # the browser and what it started
+                raise
+        else:
+            dump, log = studio_render._browse(args, profile, 90)   # as the studio runs it there
     finally:
         shutil.rmtree(profile, ignore_errors=True)
-    dump, log = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
     if not dump.strip():
         raise AssertionError("The browser printed no page. Run this test from PowerShell, not Git Bash. Its log:\n" + log[-1500:])
     return Dom(dump), log
@@ -612,8 +605,8 @@ class Browser:
     def __init__(self, width=1440, height=900):
         self.profile = S["tmp"] / ("debug-profile-%d" % int(time.time() * 1000))
         self.proc = subprocess.Popen(
-            [S["browser"], "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
-             "--allow-browser-signin=false", "--disable-infobars", "--mute-audio", "--user-data-dir=" + str(self.profile), "--remote-debugging-port=0",
+            [S["browser"], "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", *KEPT_APART,
+             "--mute-audio", "--user-data-dir=" + str(self.profile), "--remote-debugging-port=0",
              "--remote-debugging-address=127.0.0.1", "--window-size=%d,%d" % (width, height + 100), "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         port_file = self.profile / "DevToolsActivePort"
@@ -671,8 +664,11 @@ class Browser:
             there = str(e)
         raise AssertionError("waited %d s for: %s. On the screen: %s" % (secs, what, there))
 
+    def number(self, n):   # a Mac's keyboard has numbers of its own (13 is Enter here and W there), and the browser does without
+        return dict(windowsVirtualKeyCode=n, **({} if sys.platform == "darwin" else {"nativeVirtualKeyCode": n}))
+
     def key(self, name, shift=False):
-        base = dict(key=name, code=name, windowsVirtualKeyCode=self.VK[name], nativeVirtualKeyCode=self.VK[name], modifiers=8 if shift else 0)
+        base = dict(key=name, code=name, modifiers=8 if shift else 0, **self.number(self.VK[name]))
         if name == "Enter":
             self.cmd("Input.dispatchKeyEvent", type="keyDown", text="\r", unmodifiedText="\r", **base)
         else:
@@ -704,7 +700,11 @@ class Browser:
 
     def close(self):
         self.proc.terminate()
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True)   # the browser and what it started
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True)   # the browser and what it started
+        else:
+            studio_render._stop_browsers(self.profile)
+            self.proc.wait(timeout=30)
         shutil.rmtree(self.profile, ignore_errors=True)
 
 
