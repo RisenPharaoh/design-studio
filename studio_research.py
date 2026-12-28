@@ -139,7 +139,7 @@ def start(settings, project, root, body):
 
 
 def _run_locked(settings, exe, root, rec, job, prompt, schema):
-    key = str(Path(root).resolve()).lower()
+    key = studio_ai._key(root)
     with _guard:
         lock = _locks.setdefault(key, threading.Lock())
     if not lock.acquire(blocking=False):
