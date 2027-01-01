@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 import studio_system
 
@@ -35,6 +35,9 @@ NAMES = {"claude-code": "Claude Code", "codex": "Codex", "own-llm": "My own LLM"
 LLM_KINDS = ("openai", "ollama", "command")
 LLM_DEFAULTS = {"kind": "openai", "url": "", "model": "", "command": "", "context": 32768, "name": "", "start": "",
                 "tools": True, "images": True, "max_steps": 40}
+# Python asks through the proxy that is set on the computer, also for an address on the computer itself, unless that is named as an exception. The
+# proxy got the key and the chat then, and the model nothing
+DIRECT = build_opener(ProxyHandler({}))
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")   # the own-LLM engine talks to nothing else
 CODEX_INSTALL = ("Codex is OpenAI's coding agent. Install the Codex app from the Microsoft Store (it carries the Codex"
                  " program Design Studio drives), or the Codex CLI: Node.js, then `npm install -g @openai/codex` in"
@@ -492,7 +495,7 @@ def _http(url, body=None, key="", timeout=10):
     req.add_header("Content-Type", "application/json")
     if key:
         req.add_header("Authorization", "Bearer " + key)
-    with urlopen(req, timeout=timeout) as r:
+    with DIRECT.open(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace") or "{}")
 
 

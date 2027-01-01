@@ -25,6 +25,7 @@ import time
 import types
 import unittest
 import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -453,6 +454,32 @@ class Systems(unittest.TestCase):
             with on("Linux"), self.assertRaisesRegex(studio_skills.SkillError, "Could not reach GitHub"):
                 studio_skills.github_list("someone/skills")
 
+    def test_an_own_model_is_asked_without_the_proxy(self):   # the proxy got the key and the chat, and the model nothing
+        asked = []
+
+        class Answers(BaseHTTPRequestHandler):
+            def do_POST(self):
+                asked.append((self.server.name, self.headers.get("Authorization")))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"choices": []}')
+
+            def log_message(self, *args):
+                pass
+        there = {}
+        for name in ("model", "proxy"):
+            there[name] = ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+            there[name].name = name
+            threading.Thread(target=there[name].serve_forever, daemon=True).start()
+            self.addCleanup(there[name].server_close)
+            self.addCleanup(there[name].shutdown)
+        with mock.patch.dict(os.environ, http_proxy="http://127.0.0.1:%d" % there["proxy"].server_port), mock.patch.object(urllib.request, "proxy_bypass", lambda host, *more: False):
+            for name in ("no_proxy", "NO_PROXY"):
+                os.environ.pop(name, None)
+            studio_engines._http("http://127.0.0.1:%d/v1/chat/completions" % there["model"].server_port, {"messages": []}, "made-up-key", 10)
+        self.assertEqual(asked, [("model", "Bearer made-up-key")])
+
     def test_nobody_is_asked_for_the_computers_name(self):   # a Mac can take half a minute to say it, each time the studio starts to listen
         with on("macOS"), mock.patch.object(socket, "getfqdn", self.fail):
             server = studio.StudioServer(("127.0.0.1", 0), studio.Handler)
@@ -502,6 +529,7 @@ class Systems(unittest.TestCase):
 
     def test_the_launcher_starts_it_once_and_quit_ends_it(self):
         to, port, env = self.studio_of_its_own()
+        env = dict({k: v for k, v in env.items() if k.lower() != "no_proxy"}, http_proxy="http://127.0.0.1:9")   # a proxy that isn't there: the launcher found no studio then, and started another one
         launch = lambda: subprocess.run([sys.executable, "launch.pyw"], cwd=to, env=env, timeout=60, check=True)
         launch()
         first = self.ping(port, 20)

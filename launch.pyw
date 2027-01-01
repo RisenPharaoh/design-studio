@@ -28,7 +28,8 @@ def settings_port():
 
 def ping(port):
     try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=1.5) as r:
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # it is on this computer: a proxy that is set would look elsewhere
+        with direct.open("http://127.0.0.1:%d/api/ping" % port, timeout=1.5) as r:
             return json.loads(r.read().decode("utf-8")).get("app") == "design-studio"
     except Exception:  # noqa: BLE001
         return False
