@@ -120,7 +120,7 @@ def set_secret(settings, name, value):
         tmp.unlink(missing_ok=True)
         with open(tmp, "w", encoding="utf-8", opener=lambda p, how: os.open(p, how, 0o600)) as f:   # this user's alone from the first moment on
             f.write(json.dumps(data, indent=1) + "\n")
-        os.replace(tmp, SECRETS_FILE)
+        studio_system.replace_file(tmp, SECRETS_FILE)
         return bool(value)
 
 

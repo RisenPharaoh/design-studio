@@ -468,16 +468,7 @@ def _request_markdown(req, root, rules, chat):
     return "\n".join(lines)
 
 
-def _replace(tmp, dst):
-    """os.replace, retried briefly: on Windows it fails while another thread has the target open for reading."""
-    for i in range(20):
-        try:
-            os.replace(tmp, dst)
-            return
-        except PermissionError:
-            if i == 19:
-                raise
-            time.sleep(0.05)
+_replace = studio_system.replace_file
 
 
 def _save_request(root, req):
@@ -1640,7 +1631,7 @@ def _apply_edits(root, data, req=None):
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".studio-tmp")
         tmp.write_bytes(blob)
-        os.replace(tmp, p)
+        _replace(tmp, p)
         if told and req is not None:
             _tell(req, told)
 

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import webbrowser
 from pathlib import Path
 
@@ -121,6 +122,22 @@ def typed_path(text):
     except ValueError:   # half a pair of quotes: it belongs to the name
         one = []
     return one[0] if len(one) == 1 else os.path.expanduser(text)
+
+
+def patiently(do):
+    """What do() gives, tried again for a second: Windows refuses a file while somebody else is at it for a moment, such as a virus scanner, or
+    another thread that puts a new one in its place."""
+    for i in range(20):
+        try:
+            return do()
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
+def replace_file(tmp, dst):
+    patiently(lambda: os.replace(tmp, dst))
 
 
 def own_folder():

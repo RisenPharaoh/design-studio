@@ -266,16 +266,7 @@ def read_text(p):
     return studio_text.read(p)
 
 
-def replace_file(tmp, dst):
-    """os.replace, retried briefly: on Windows it fails while another thread has the target open."""
-    for i in range(20):
-        try:
-            os.replace(tmp, dst)
-            return
-        except PermissionError:
-            if i == 19:
-                raise
-            time.sleep(0.05)
+replace_file = studio_system.replace_file
 
 
 def write_bytes(p, data):
@@ -288,7 +279,7 @@ def write_bytes(p, data):
 def write_text(p, text, name=None):
     """Write text into a file the way the file is: in its encoding, with its byte order mark and line ends. A new file is
     UTF-8, as the text is. Returns what the person is to be told about it (studio_text.to_bytes), or ""."""
-    data, told = studio_text.to_bytes(text, p.read_bytes() if p.is_file() else None, name or p.name)
+    data, told = studio_text.to_bytes(text, studio_system.patiently(p.read_bytes) if p.is_file() else None, name or p.name)
     write_bytes(p, data)
     return told
 
@@ -410,7 +401,7 @@ def snapshot(project, rel, label, kind=None):
         d = history_dir(project, rel)
         d.mkdir(parents=True, exist_ok=True)
         vid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
-        shutil.copy2(p, d / (vid + ".snap"))
+        studio_system.patiently(lambda: shutil.copy2(p, d / (vid + ".snap")))
         idx = history_index(project, rel)
         if kind not in ("redo", "redone"):
             # A new change after some undos: the old redo points no longer apply to this line of work.
@@ -488,7 +479,7 @@ def save_upload(project, folder, name, stream, length):
     if left:
         tmp.unlink()
         raise StudioError("the upload was cut off")
-    os.replace(tmp, target)
+    replace_file(tmp, target)
     return {"path": rel_of(project, target), "size": length}
 
 
@@ -2349,7 +2340,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_file(self, p):
-        ctype, body = studio_text.served(guess_mime(p), p.read_bytes())   # a page in windows-1252 is sent as that
+        ctype, body = studio_text.served(guess_mime(p), studio_system.patiently(p.read_bytes))   # a page in windows-1252 is sent as that
         self.send_bytes(body, ctype)
 
     def body_json(self):

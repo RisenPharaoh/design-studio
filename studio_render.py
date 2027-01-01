@@ -546,7 +546,7 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
         raise RuntimeError("The browser made no picture: " + said)
     if (across, down) != (width, height):
         _crop(tmp, max(1, round(width * scale)), max(1, round(height * scale)))
-    os.replace(tmp, out)
+    studio_system.replace_file(tmp, out)
     return out
 
 

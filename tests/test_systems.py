@@ -209,6 +209,30 @@ class Systems(unittest.TestCase):
         if not NT:
             self.assertEqual(mode, 0o700)
 
+    def test_a_file_that_somebody_else_looks_at_for_a_moment(self):   # a virus scanner, or the next picture of the same page: Windows refused, and the picture was lost
+        new, there, real, tries = self.tmp / "new", self.tmp / "there", os.replace, []
+        there.write_text("old", encoding="utf-8")
+
+        def held(src, dst):
+            tries.append(dst)
+            if len(tries) < 4:
+                raise PermissionError(13, "Access is denied")
+            return real(src, dst)
+
+        def browse(args, profile, timeout, made=None):
+            made.write_text("a picture", encoding="utf-8")
+            return "", ""
+        with on("Windows"), mock.patch.object(os, "replace", held):
+            new.write_text("new", encoding="utf-8")
+            studio_system.replace_file(new, there)
+            self.assertEqual((there.read_text(encoding="utf-8"), len(tries)), ("new", 4))
+            tries.clear()
+            with mock.patch.object(studio_render, "find_browser", lambda settings: "a browser that is not run"), mock.patch.object(studio_render, "_browse", browse):
+                studio_render.render({}, "http://127.0.0.1:1/", self.tmp / "p.png", 400, 300, scale=1.0)
+            self.assertEqual(((self.tmp / "p.png").read_text(encoding="utf-8"), len(tries)), ("a picture", 4))
+        with on("Windows"), mock.patch.object(os, "replace", side_effect=PermissionError(13, "Access is denied")), self.assertRaises(PermissionError):
+            studio_system.replace_file(new, there)   # but not for ever
+
     def test_a_picture_has_the_size_it_is_asked_for(self):   # a Mac's screen has two dots to a px, and so would the picture
         for system, said in (("Windows", 0), ("macOS", 1), ("Linux", 1)):
             asked = []

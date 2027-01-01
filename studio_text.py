@@ -23,8 +23,9 @@ the person is told. Undo brings the old file back. Standard library only."""
 import codecs
 import json
 import re
-import time
 from collections import namedtuple
+
+import studio_system
 
 # How the bytes of a file become letters, and back: its byte order mark, its codec, the name a browser knows the encoding by,
 # the line end it uses most, and how many letters of another encoding are in it (rule 5).
@@ -151,7 +152,7 @@ def decode(data):
 
 def read(path):
     """The text of a file, in the form the editor works on."""
-    return decode(path.read_bytes())[0]
+    return decode(studio_system.patiently(path.read_bytes))[0]
 
 
 def put(raw, layout):
@@ -232,12 +233,6 @@ def served(ctype, body):
 
 
 def read_json(path):
-    """One of the studio's own records (a chat's messages, comments, a history). Windows does not let a file be read for a moment
-    while another thread puts a new one in its place. That is waited for, so a record is never taken for one that is missing."""
-    for i in range(20):
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except PermissionError:
-            if i == 19:
-                raise
-            time.sleep(0.05)
+    """One of the studio's own records (a chat's messages, comments, a history). One that Windows refuses for a moment is waited for, so that
+    it is never taken for one that is missing."""
+    return json.loads(studio_system.patiently(lambda: path.read_text(encoding="utf-8")))
