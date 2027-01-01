@@ -2408,7 +2408,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             self.send_json({"error": self.refused_by_the_system(e)}, 400)
         except Exception as e:  # noqa: BLE001 - report anything to the UI
-            self.send_json({"error": "%s: %s" % (type(e).__name__, e)}, 500)
+            self.send_json({"error": self.went_wrong(e)}, 500)
 
     def do_POST(self):
         try:
@@ -2428,7 +2428,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": self.refused_by_the_system(e)}, 400)
         except Exception as e:  # noqa: BLE001
             self.drain_body()
-            self.send_json({"error": "%s: %s" % (type(e).__name__, e)}, 500)
+            self.send_json({"error": self.went_wrong(e)}, 500)
+
+    @staticmethod
+    def went_wrong(e):
+        """What nobody foresaw is shown with its kind, so that it can be reported; words that are meant for the person (plain) as they are."""
+        return str(e) if getattr(e, "plain", False) else "%s: %s" % (type(e).__name__, e)
 
     @staticmethod
     def refused_by_the_system(e):
@@ -2990,10 +2995,13 @@ def serve(port, open_browser):
     SETTINGS["_system"] = studio_system.NAME   # some words of the editor go by it
     import studio_render
     studio_render.PAGES_AT[SETTINGS["_port"]] = page_server
-    if SETTINGS.get("_sandbox"):
-        studio_render.use_profiles(SETTINGS["_port"])   # never share a render profile with the real studio
-    else:
-        RUNTIME_FILE.write_text(json.dumps({"port": SETTINGS["_port"], "pid": os.getpid()}), encoding="utf-8")
+    if SETTINGS.get("_sandbox") or SETTINGS["_port"] != DEFAULT_SETTINGS["port"]:
+        studio_render.use_profiles(SETTINGS["_port"])   # two studios that run at once never share a render profile
+    if not SETTINGS.get("_sandbox"):
+        try:
+            RUNTIME_FILE.write_text(json.dumps({"port": SETTINGS["_port"], "pid": os.getpid()}), encoding="utf-8")
+        except OSError as e:
+            raise SystemExit("Design Studio can't write in its own folder, %s (%s). Move that folder to a place of your own, such as your Documents, and start it again." % (ROOT, e.strerror or e))
     url = "http://127.0.0.1:%d/" % SETTINGS["_port"]
     print("Design Studio is running at " + url)
     print("Projects folder: " + str(projects_dir()))
@@ -3011,6 +3019,8 @@ def serve(port, open_browser):
     except KeyboardInterrupt:
         pass
     finally:
+        if not studio_system.WINDOWS:
+            studio_render.stop_all()
         try:
             if not SETTINGS.get("_sandbox") and json.loads(RUNTIME_FILE.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 RUNTIME_FILE.unlink()

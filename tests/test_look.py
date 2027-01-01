@@ -909,6 +909,10 @@ class Behaviour(unittest.TestCase):
                     self.assertIn("Kept sealed on this PC; never shown again." if system == "Windows" else "in a file that only you may read, but not encrypted.", shown)
                     if system != "Windows":
                         self.assertEqual([w for w in ("PowerShell", "Microsoft Store", "sealed") if w in shown], [], shown)
+                    b.js("[...document.querySelectorAll('.st-navbtn')].find(x => x.textContent === 'About').click()")
+                    about = b.js("document.querySelector('.st-page').textContent")
+                    b.js("[...document.querySelectorAll('.st-navbtn')].find(x => x.textContent === 'AI engine').click()")   # (the section is remembered)
+                    self.assertIn("kept apart, sealed, in" if system == "Windows" else "kept apart, but not encrypted, in", about)
                 finally:
                     b.cmd("Page.removeScriptToEvaluateOnNewDocument", identifier=script)
                     b.cmd("Emulation.setUserAgentOverride", userAgent=agent, platform="")

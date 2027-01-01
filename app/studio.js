@@ -1616,7 +1616,7 @@
     const s = S.settings || {};
     box.append(el('div', { class: 'st-card' }, el('div', { class: 'st-cbody' },
       el('p', { class: 'small' }, 'Projects folder: ', el('code', { text: $('#projectsDir').textContent || '…' })),
-      el('p', { class: 'small' }, 'Settings are kept in ', el('code', { text: 'studio-settings.json' }), ' in the Design Studio folder. A key for your own LLM is kept apart, sealed, in ', el('code', { text: 'studio-secrets.json' }), '.'),
+      el('p', { class: 'small' }, 'Settings are kept in ', el('code', { text: 'studio-settings.json' }), ' in the Design Studio folder. A key for your own LLM is kept apart, ' + (onWindows() ? 'sealed' : 'but not encrypted') + ', in ', el('code', { text: 'studio-secrets.json' }), '.'),
       el('p', { class: 'small' }, 'Running on port ' + (s._port || '…') + (s._sandbox ? ': a test studio, whose settings are not saved.' : '.')))));
   }
 
@@ -4516,7 +4516,7 @@ html.__studio_text *{cursor:text!important}
   });
   $('#quitBtn').onclick = async () => {
     const open = S.path && (S.codeDirty || edDirty() || S.kept || notesDirty());
-    if (!(await askConfirm('Quit Design Studio', 'Stop Design Studio? ' + (open ? 'What is not saved yet is asked about next.' : 'Your work is saved.') + ' Start it again from the desktop icon.', 'Quit'))) return;
+    if (!(await askConfirm('Quit Design Studio', 'Stop Design Studio? ' + (open ? 'What is not saved yet is asked about next.' : 'Your work is saved.') + ' Start it again the way you started it.', 'Quit'))) return;
     if (!(await leaveAll())) return;
     try { await api('shutdown', {}); } catch (e) { /* it is stopping */ }
     // what replaces the editor: a sheet in the look's own colors (so it reads in the dark theme too), with the same mark as the brand

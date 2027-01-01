@@ -47,6 +47,21 @@ def find_browser(settings):
     return studio_system.find_browser(settings.get("browser_path"))
 
 
+class NoBrowser(RuntimeError):
+    plain = True   # its words are for the person: studio.py shows them as they are
+
+    def __init__(self):
+        super().__init__("No Edge or Chrome was found on this computer. Install Google Chrome%s, then try again."
+                         % (" or Chromium (but not as a snap or a Flatpak)" if studio_system.LINUX else ""))
+
+
+def _browser(settings):
+    browser = find_browser(settings)
+    if not browser:
+        raise NoBrowser()
+    return browser
+
+
 PAGES_AT = {}   # a studio's port -> what gives a project the listener its pages are pictured from (page_server in studio.py)
 
 
@@ -83,6 +98,20 @@ def _unseen(strange=False):
         ["--disable-software-rasterizer" if strange else "--enable-unsafe-swiftshader"] if studio_system.LINUX else [])
 
 
+_running, _ending = set(), threading.Event()   # the profiles that a browser is at work with; and whether the studio stops
+
+
+def stop_all():
+    """The studio stops, and its browsers with it. One that gets the Ctrl+C from the terminal in the middle of its work can hang for good, and hold
+    on to its profile: after the next start every other PDF failed. (On Windows they end by themselves.)"""
+    _ending.set()
+    end = time.monotonic() + 5
+    while _running and time.monotonic() < end:   # (one can be about to start)
+        for profile in list(_running):
+            _stop_browsers(profile)
+        time.sleep(0.1)
+
+
 def _browse(args, profile, timeout, made=None):
     """Run the picture browser and wait for its end: (what it printed, what it said). `made`: the file it makes, if it doesn't print a page.
 
@@ -110,9 +139,13 @@ def _browse(args, profile, timeout, made=None):
         over = threading.Event()
         watch = threading.Thread(target=let_go, daemon=True)
         watch.start()
+        _running.add(profile)
         try:
+            if _ending.is_set():
+                raise RuntimeError("The studio is stopping.")
             code = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout).returncode
         finally:
+            _running.discard(profile)
             over.set()
             watch.join()   # or it could stop the next browser on this profile
         # Chrome's own start script on Linux passes on what the browser prints, and may be a moment behind it
@@ -149,9 +182,7 @@ def dump_dom(settings, url, timeout=60, size=WINDOW):
     When the dump comes back empty (Edge's stdout never reaches a studio started from Git Bash), the page is opened
     once more with ?report=<token>, it sends what it reports (its measure, its PowerPoint text) to the studio, and the
     answer is a page holding that report, which is what the callers look for."""
-    browser = find_browser(settings)
-    if not browser:
-        raise RuntimeError("No Edge or Chrome found.")
+    browser = _browser(settings)
     profile = _slots.get()
     try:
         dom, _ = _browse([browser, *_unseen(), "--no-first-run", "--no-default-browser-check",
@@ -164,7 +195,8 @@ def dump_dom(settings, url, timeout=60, size=WINDOW):
     token = os.urandom(8).hex()
     with _reports_cv:
         _reports[token] = None
-    shot = Path(tempfile.gettempdir()) / ("design-studio-report-%s.png" % token)
+    folder = Path(tempfile.mkdtemp(prefix="design-studio-report-"))   # nobody else on this computer may look into it: its picture is one of the page
+    shot = folder / "page.png"
     try:
         try:
             render(settings, url + "&report=" + token, shot, *size, budget_ms=9000, timeout=timeout)
@@ -176,10 +208,7 @@ def dump_dom(settings, url, timeout=60, size=WINDOW):
     finally:
         with _reports_cv:
             _reports.pop(token, None)
-        try:
-            shot.unlink()
-        except OSError:
-            pass
+        shutil.rmtree(folder, ignore_errors=True)
     if not got:
         return dom
     return '<html><head><meta name="%s" content="%s"></head></html>' % (got[0], html.escape(got[1], quote=True))
@@ -305,19 +334,24 @@ def pptx_capture(settings, port, project, rel, out_dir, fonts="brand"):
 def print_pdf(settings, port, project, rel, out, timeout=90, size=None):
     """The page printed to PDF by the computer's Edge or Chrome, with its own print styles and paper (no header or footer). size: of its
     preview. Its sheets are measured in a window as wide as the one in the editor; without that, Edge took the size of the window it had had last."""
-    browser = find_browser(settings)
-    if not browser:
-        raise RuntimeError("No Edge or Chrome found.")
+    browser = _browser(settings)
     out, url = Path(out), page_url(port, project, rel, extra="&print=1")
     wide, high = size or (1200, 800)
+    made = lambda: out.exists() and out.stat().st_size >= 200
     profile = _slots.get()
     try:
-        _browse([browser, *_unseen(), "--no-first-run", "--no-default-browser-check",
-                 "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
-                 "--window-size=%d,%d" % (wide + FRAME[0], high + FRAME[1]), "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url], profile, timeout, made=out)
+        for _ in range(2):
+            _browse([browser, *_unseen(), "--no-first-run", "--no-default-browser-check",
+                     "--disable-extensions", *kept_apart(url), "--user-data-dir=" + str(profile), "--virtual-time-budget=9000",
+                     "--window-size=%d,%d" % (wide + FRAME[0], high + FRAME[1]), "--no-pdf-header-footer", "--print-to-pdf=" + str(out), url], profile, timeout, made=out)
+            if not made():
+                _wait_for_picture(out, time.monotonic() + (15 if studio_system.WINDOWS else 1))
+            if made():
+                break
+            _stop_browsers(profile)   # one that hangs there from before takes the work, and does nothing: without it, once more
     finally:
         _slots.put(profile)
-    if not out.exists() or out.stat().st_size < 200:
+    if not made():
         raise RuntimeError("The browser made no PDF.")
     # The page came from a listener that is gone after the next start: its links to the project's files lead to the studio
     # instead. A PDF lists where each of its parts begins, so blanks keep every part in its place.
@@ -461,9 +495,7 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
     (some heavy 3D pages never finish loading in it, though they draw at once in real time): when no picture comes,
     the stuck browser is stopped and the page is pictured once more in real time, as soon as it has loaded, or after 12 seconds if a
     file of it never comes. The browser's start counts too: with 3 seconds, a busy PC pictured its empty window."""
-    browser = find_browser(settings)
-    if not browser:
-        raise RuntimeError("No Edge or Chrome found for rendering (set browser_path in studio-settings.json).")
+    browser = _browser(settings)
     out = Path(out).resolve()   # the browser saves a relative path against its own folder, not ours
     out.parent.mkdir(parents=True, exist_ok=True)
     width, height = int(width), int(height)
@@ -643,6 +675,7 @@ _batch = {}
 
 
 def thumbnails_all(settings, port, project_root, project, pages):
+    _browser(settings)   # without one it is said at once, and not that all of them failed
     state = {"total": len(pages), "done": 0, "failed": 0, "running": True}
     _batch[project] = state
 

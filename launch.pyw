@@ -52,7 +52,10 @@ def start_server():
     exe = Path(sys.executable)
     pyw = exe.with_name("pythonw.exe")
     python = str(pyw if pyw.exists() else exe)
-    log = open(LOG, "a", encoding="utf-8")
+    try:
+        log = open(LOG, "a", encoding="utf-8")
+    except OSError:   # (main says it)
+        return None
     log.write("\n--- started %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
     log.flush()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -69,12 +72,13 @@ def start_server():
 def main():
     port = running_port() or start_server()
     if not port:
-        said = "Design Studio did not start. See studio.log in\n" + str(ROOT)
+        said = "Design Studio did not start. studio.log may say why. Can this folder be written?\n" + str(ROOT)
         if not studio_system.WINDOWS:
             sys.exit(said)
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, said, "Design Studio", 0x10)
         return
+    print("Design Studio is running at http://127.0.0.1:%d/" % port)   # (seen where it is started in a terminal)
     if "--no-window" not in sys.argv:
         studio_system.show(studio_system.find_browser(), "http://127.0.0.1:%d/" % port, window=True)
 

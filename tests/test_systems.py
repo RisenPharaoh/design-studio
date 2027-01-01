@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -163,6 +164,50 @@ class Systems(unittest.TestCase):
                 do()
                 self.assertTrue(over.wait(10), what)
                 self.assertEqual(started, [(risky, not risky)], what)
+
+    def test_without_a_browser_it_is_said_what_to_do(self):   # "RuntimeError: No Edge or Chrome found.", also to somebody who has Chromium as a snap; and Thumbs said "7 failed"
+        out = self.tmp / "x"
+        for system, snap in (("Windows", False), ("macOS", False), ("Linux", True)):
+            with on(system), mock.patch.object(studio_render, "find_browser", lambda settings: None):
+                for do in (lambda: studio_render.print_pdf({}, 1, "P", "x.html", out), lambda: studio_render.dump_dom({}, "http://127.0.0.1:1/"),
+                           lambda: studio_render.render({}, "http://127.0.0.1:1/", out, 9, 9), lambda: studio_render.thumbnails_all({}, 1, self.tmp, "P", ["x.html"])):
+                    with self.assertRaises(studio_render.NoBrowser) as e:
+                        do()
+                    said = studio.Handler.went_wrong(e.exception)
+                    self.assertRegex(said, "^No Edge or Chrome was found on this computer. Install Google Chrome")
+                    self.assertEqual("snap" in said, snap, system)
+        self.assertEqual(studio.Handler.went_wrong(ValueError("odd")), "ValueError: odd", "what nobody foresaw keeps its kind")
+
+    def test_a_browser_that_hangs_from_before(self):   # it held the profile: every other PDF failed at once
+        for makes_it in (1, 2, 3):
+            tries, stopped = [], []
+
+            def browse(args, profile, timeout, made=None):
+                tries.append(profile)
+                if len(tries) == makes_it:
+                    made.write_bytes(b"%PDF" * 99)
+                return "", ""
+            out = self.tmp / ("%d.pdf" % makes_it)
+            with mock.patch.object(studio_render, "find_browser", lambda settings: "a browser that is not run"), mock.patch.object(studio_render, "_browse", browse), \
+                    mock.patch.object(studio_render, "_stop_browsers", stopped.append), mock.patch.object(studio_render, "_wait_for_picture", lambda *a: None):
+                with contextlib.nullcontext() if makes_it < 3 else self.assertRaises(RuntimeError):
+                    studio_render.print_pdf({}, 1, "P", "x.html", out)
+            self.assertEqual((len(tries), len(set(tries)), stopped), (min(2, makes_it), 1, tries[:1] * min(2, makes_it - 1)), makes_it)
+
+    def test_the_picture_that_nobody_asked_for_is_nobodys_to_see(self):   # it lay in /tmp, which everybody on a Linux computer shares
+        seen = []
+
+        def render(settings, url, shot, *more, **k):
+            seen.append((shot.parent, stat.S_IMODE(shot.parent.stat().st_mode)))
+            shot.write_bytes(b"a picture")
+        with mock.patch.object(studio_render, "find_browser", lambda settings: "a browser that is not run"), mock.patch.object(studio_render, "_browse", lambda *a, **k: ("", "")), \
+                mock.patch.object(studio_render, "render", render), mock.patch.object(studio_render._reports_cv, "wait_for", lambda *a, **k: False):
+            studio_render.dump_dom({}, "http://127.0.0.1:1/p/P/x.html?studio=1&measure=1")
+        (folder, mode), = seen
+        self.assertNotEqual(folder, Path(tempfile.gettempdir()))
+        self.assertFalse(folder.exists())
+        if not NT:
+            self.assertEqual(mode, 0o700)
 
     def test_a_picture_has_the_size_it_is_asked_for(self):   # a Mac's screen has two dots to a px, and so would the picture
         for system, said in (("Windows", 0), ("macOS", 1), ("Linux", 1)):
@@ -542,6 +587,44 @@ class Systems(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse((to / ".runtime.json").exists())
+
+    @unittest.skipIf(NT, "on Windows they end by themselves")
+    def test_its_browsers_end_with_the_studio(self):
+        """Ctrl+C in the terminal reaches the browser that makes a picture, too. In the middle of its work it can hang then, and nothing but a kill ends it."""
+        to, port, env = self.studio_of_its_own()
+        browser = self.program("browser", "trap '' INT TERM HUP\nwhile :; do sleep 1; done\n")
+        (to / "studio-settings.json").write_text(json.dumps({"port": port, "engine": "queue", "browser_path": browser}), encoding="utf-8")
+        shutil.copytree(ROOT / "examples", to / "examples")
+        there = lambda: subprocess.run(["pgrep", "-f", "%s .*user-data-dir=.*design-studio-render-profile-%d-[01]" % (browser, port)], capture_output=True, text=True).stdout.split()
+        for how in ("Ctrl+C", "Quit"):
+            with self.subTest(how):
+                proc = subprocess.Popen([sys.executable, "studio.py"], cwd=to, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                self.addCleanup(lambda p=proc: (p.kill(), p.wait(), subprocess.run(["pkill", "-9", "-f", browser])))
+                self.assertTrue(self.ping(port, 20))
+                urlopen(Request("http://127.0.0.1:%d/api/sample" % port, data=b"{}", headers={"X-Studio": "1"}), timeout=30).close()
+                urlopen(Request("http://127.0.0.1:%d/api/thumbs/all" % port, data=b'{"project": "Village fair"}', headers={"X-Studio": "1"}), timeout=30).close()
+                for _ in range(100):
+                    if there():
+                        break
+                    time.sleep(0.1)
+                self.assertTrue(there(), "a browser at work, with a profile named for this studio's port")
+                if how == "Quit":
+                    self.assertTrue(self.quit(port))
+                else:
+                    os.killpg(proc.pid, signal.SIGINT)
+                self.assertEqual(proc.wait(15), 0)
+                self.assertEqual(there(), [])
+
+    @unittest.skipIf(NT, "there it takes more than a file's mode")
+    def test_a_folder_that_cannot_be_written(self):   # a screenful of Python
+        to, port, env = self.studio_of_its_own()
+        to.chmod(0o555)
+        self.addCleanup(to.chmod, 0o755)
+        if os.access(to, os.W_OK):
+            self.skipTest("root may write everywhere")
+        for args, said in ((["studio.py"], "Design Studio can't write in its own folder, "), (["launch.pyw"], "Can this folder be written?")):
+            r = subprocess.run([sys.executable] + args, cwd=to, env=env, timeout=60, capture_output=True, text=True)
+            self.assertEqual((r.returncode, said in r.stderr, str(to) in r.stderr, "Traceback" in r.stderr), (1, True, True, False), r.stderr)
 
     @unittest.skipIf(NT, "Windows has Start Design Studio.bat")
     def test_the_start_file_for_a_mac_and_linux(self):
