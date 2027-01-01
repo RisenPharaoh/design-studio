@@ -1,0 +1,79 @@
+# Runs Design Studio's tests on GitHub's own computers: Windows, a Mac and Linux. Nobody has to remember to run them, and
+# whoever has only one of the three can see what a change does on the others.
+#
+#   tests/test_public.py   the studio itself: a second one is started in a sandbox and driven as the editor does it. It also
+#                          runs tests/test_archives.py (ZIPs) and tests/test_systems.py (what differs between the systems).
+#   tests/test_look.py     the editor's screens, its keys and its buttons, in a real browser.
+#   tests/test_editor.py   what people do in the editor, with a mouse and keys.
+#
+# The browser is the one that is there: Edge on Windows, Chrome on the Mac and on Linux. What fails stands in notes on the run's
+# page (.github/in_short.py), which can be read without signing in. It can only read the repository and uses no secrets.
+
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+      - "try/**"   # a branch to try something on the systems that one doesn't have
+  pull_request:
+  workflow_dispatch:   # by hand, from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:   # a newer push to the same branch ends the run of the one before
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.computer }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 80   # only a ceiling: in_short.py ends a file of tests that hangs
+    strategy:
+      fail-fast: false   # let all of them finish: one failure is not to hide another
+      matrix:
+        # The oldest Python that the README names and a current one (in quotes: 3.10 would be the number 3.1). There is only one job for the
+        # Mac, because GitHub often has few of them free, and none with Intel's: that one has no graphics, and its browser stalls
+        include:
+          - {computer: windows-latest, python: "3.10"}
+          - {computer: windows-latest, python: "3.15"}
+          - {computer: ubuntu-latest, python: "3.10"}
+          - {computer: ubuntu-latest, python: "3.15"}
+          - {computer: macos-latest, python: "3.15"}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: The browser it finds
+        run: python -B -c "import studio_system as s; print('::notice title=The browser on ' + s.NAME + '::' + str(s.find_browser()))"
+
+      # A Mac asks before it opens an app from the internet for the first time, and at its very first start Chrome shows its welcome. The windows
+      # that the tests open would wait behind both, and nobody is here to click
+      - name: As if somebody had opened Chrome once
+        if: runner.os == 'macOS'
+        run: |
+          sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app"
+          mkdir -p ~/"Library/Application Support/Google/Chrome"
+          touch ~/"Library/Application Support/Google/Chrome/First Run"
+
+      # No shell is named: it is PowerShell on Windows then, and Edge's headless mode doesn't start from Git Bash
+      - name: tests/test_public.py
+        run: python -B .github/in_short.py tests/test_public.py
+        env:
+          # Nobody sits at this Mac, so the browser and Terminal may be opened for real
+          STUDIO_TEST_WINDOWS: ${{ runner.os == 'macOS' && '1' || '' }}
+
+      - name: tests/test_look.py
+        if: ${{ !cancelled() }}   # also when the tests before it failed
+        run: python -B .github/in_short.py tests/test_look.py
+
+      - name: tests/test_editor.py
+        if: ${{ !cancelled() }}
+        run: python -B .github/in_short.py tests/test_editor.py
