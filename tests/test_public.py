@@ -702,6 +702,33 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
         self.assertEqual((w, h), (600, 400))
         self.assertLess(max(abs(a - b) for a, b in zip(colour, (46, 125, 50))), 4, colour)
 
+    def test_thumbs_of_a_3d_page(self):
+        """Files > Thumbs is for looking at a project from somebody else before a page of it is opened. On Linux Chrome draws 3D with a part that Google doesn't
+        recommend for pages from strangers, and one of 2026 did so without being told: there Thumbs draws none, whatever way a page tries."""
+        project, green = "Thumbs in 3D", (46, 125, 50)
+        folder = S["projects"] / project
+        folder.mkdir()
+        draw = "g.clearColor(46 / 255, 125 / 255, 50 / 255, 1); g.clear(g.COLOR_BUFFER_BIT);"
+        shown = "const show = b => document.getElementById('c').getContext('2d').drawImage(b, 0, 0);"
+        away = "const o = new OffscreenCanvas(1200, 810), g = o.getContext('webgl2') || o.getContext('webgl'); if (g) { %s %%s(o.transferToImageBitmap()); }" % draw
+        for name, script in (("on the page", "const g = document.getElementById('c').getContext('webgl', {preserveDrawingBuffer: true}); if (g) { %s }" % draw),
+                             ("beside the page", shown + away % "show"),
+                             ("in a worker", shown + "new Worker(URL.createObjectURL(new Blob([%s]))).onmessage = e => show(e.data);" % json.dumps(away % "postMessage"))):
+            (folder / (name + ".html")).write_text("<!DOCTYPE html><title>3D</title><body style='margin:0'><canvas id='c' width='1200' height='810' style='display:block'></canvas><script>%s</script>" % script, encoding="utf-8")
+        post("thumbs/all", {"project": project})
+        for _ in range(600):
+            status = get("thumbs/status", project=project)
+            if not status["running"]:
+                break
+            time.sleep(0.2)
+        self.assertEqual((status["done"], status["failed"]), (3, 0))
+        for name in ("on the page", "beside the page", "in a worker"):
+            colour = png_pixel(get_bytes("thumb", project=project, path=name + ".html"), 320, 216)[2]
+            if sys.platform.startswith("linux"):
+                self.assertGreater(min(colour), 250, name)
+            elif name != "in a worker":   # (whether that one is ready in time is another question)
+                self.assertLess(max(abs(a - b) for a, b in zip(colour, green)), 4, name)
+
     def test_a_picture_is_cut_to_size(self):
         import studio_render
         def picture(rows, w=60, h=50):   # red at the left, blue from the 21st column on, and every row says that it is like the one above

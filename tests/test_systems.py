@@ -47,7 +47,7 @@ CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 @contextlib.contextmanager
 def on(name):
     """The studio as on another system: what studio_system says, not what the computer is."""
-    with mock.patch.multiple(studio_system, WINDOWS=name == "Windows", MAC=name == "macOS", NAME=name):
+    with mock.patch.multiple(studio_system, WINDOWS=name == "Windows", MAC=name == "macOS", LINUX=name == "Linux", NAME=name):
         yield
 
 
@@ -134,6 +134,34 @@ class Systems(unittest.TestCase):
             with on(system):
                 self.assertEqual([x for x in studio_render.kept_apart("http://127.0.0.1:1/") if x.startswith(("--disable-features", "--use-mock", "--password"))], kept)
                 self.assertEqual(studio_render._unseen(), unseen)
+                self.assertEqual(studio_render._unseen(strange=True), [x.replace("--enable-unsafe-swiftshader", "--disable-software-rasterizer") for x in unseen])
+
+    def test_a_page_nobody_has_opened_is_pictured_with_care(self):
+        """Thumbs is for looking at a project from somebody else before a page of it is opened, and a template gets its picture by itself. Both do
+        without the part of Chrome that Google doesn't recommend for such pages. A page that is saved or exported has its 3D. (Whether the browser
+        keeps to it: test_thumbs_of_a_3d_page in test_public.py.)"""
+        self.sandbox()
+        studio.import_zip(str(sample.write_zip(self.tmp / "Poster.zip", sample.POSTER)))
+        root, started, over = studio.project_root("Poster"), [], threading.Event()
+
+        def browse(args, profile, timeout, made=None):
+            started.append(("--enable-unsafe-swiftshader" in args, "--disable-software-rasterizer" in args))
+            if made:
+                made.write_bytes(b"a picture" * 99)
+            over.set()
+            return "", ""
+        with on("Linux"), mock.patch.object(studio_render, "find_browser", lambda settings: "a browser that is not run"), mock.patch.object(studio_render, "_browse", browse), \
+                mock.patch.dict(studio.SETTINGS, _port=1):
+            for what, do, risky in (("Thumbs", lambda: studio.picture_all("Poster"), False),
+                                    ("a template", lambda: studio_render.thumbnail_later({}, 1, root, "Poster", "index.html", 0, strange=True), False),
+                                    ("a page that was saved", lambda: studio.after_change("Poster", "index.html"), True),
+                                    ("a cover", lambda: studio_render.thumbnail({}, 1, root, "Poster", "index.html"), True),
+                                    ("a PDF", lambda: studio_render.print_pdf({}, 1, "Poster", "index.html", self.tmp / "p.pdf"), True)):
+                started.clear()
+                over.clear()
+                do()
+                self.assertTrue(over.wait(10), what)
+                self.assertEqual(started, [(risky, not risky)], what)
 
     def test_a_picture_has_the_size_it_is_asked_for(self):   # a Mac's screen has two dots to a px, and so would the picture
         for system, said in (("Windows", 0), ("macOS", 1), ("Linux", 1)):

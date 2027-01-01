@@ -74,11 +74,13 @@ def kept_apart(url):
         ["--host-resolver-rules=" + rules] if rules else [])
 
 
-def _unseen():
+def _unseen(strange=False):
     """Start options for a browser without a window. It does without the graphics card, too, but not on a Mac: there it would draw nothing in 3D then.
-    On Linux a new Chrome draws 3D without the card only if it is told to; older ones did it unasked. Google calls the part that does it (SwiftShader)
-    unsafe for pages of strangers, because it makes machine code while it runs. The README says so under "What to trust"."""
-    return ["--headless=new"] + ([] if studio_system.MAC else ["--disable-gpu"]) + ([] if studio_system.MAC or studio_system.WINDOWS else ["--enable-unsafe-swiftshader"])
+    On Linux a part of Chrome draws 3D then, SwiftShader, which Google calls unsafe for pages of strangers, because it makes machine code while it runs.
+    A new Chrome uses it only if it is told to, older ones (156 still) do it unasked. So for the pictures that may be of a page nobody has opened yet
+    (strange: those of Thumbs and of templates) it is turned off, and they show no 3D. The README says so under "What to trust"."""
+    return ["--headless=new"] + ([] if studio_system.MAC else ["--disable-gpu"]) + (
+        ["--disable-software-rasterizer" if strange else "--enable-unsafe-swiftshader"] if studio_system.LINUX else [])
 
 
 def _browse(args, profile, timeout, made=None):
@@ -447,7 +449,7 @@ def _stop_browsers(profile):
         pass
 
 
-def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout=60, window=0):
+def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout=60, window=0, strange=False):
     """Screenshot the viewport (width x height CSS px) at the given scale to `out` (PNG).
 
     window: how wide the browser's window is, if that is more. A page can go by it (a padding in %, type in vw, other rules for a
@@ -479,7 +481,7 @@ def render(settings, url, out, width, height, scale=1.0, budget_ms=8000, timeout
             else:
                 once = Path(tempfile.mkdtemp(prefix="design-studio-render-once-"))
                 prof, timing = once, ["--timeout=%d" % max(12000, int(budget_ms))]
-            args = [browser, *_unseen(), "--hide-scrollbars", "--no-first-run",
+            args = [browser, *_unseen(strange), "--hide-scrollbars", "--no-first-run",
                     "--no-default-browser-check", "--disable-extensions", *kept_apart(url), "--mute-audio", "--user-data-dir=" + str(prof),
                     "--window-size=%d,%d" % (across, down), *timing]
             if abs(scale - 1.0) > 0.001 or not studio_system.WINDOWS:   # said in any case where a screen may have two dots to a px, as a Mac's does
@@ -599,12 +601,12 @@ def thumb_path(project_root, rel):
     return Path(project_root) / ".studio" / "thumbs" / (rel + ".png")
 
 
-def thumbnail(settings, port, project_root, project, rel):
+def thumbnail(settings, port, project_root, project, rel, strange=False):
     text = studio_text.read(Path(project_root) / rel)
     w = (preview_size(text) or (1200, 0))[0]
     scale = THUMB_W / float(w)
     out = thumb_path(project_root, rel)
-    render(settings, page_url(port, project, rel, extra="&picture=1"), out, w, round(THUMB_H / scale), scale=scale)
+    render(settings, page_url(port, project, rel, extra="&picture=1"), out, w, round(THUMB_H / scale), scale=scale, strange=strange)
     return out
 
 
@@ -617,7 +619,7 @@ def version_thumb(settings, port, text, project, rel, vid, out, width=320):
                   round(width * THUMB_H / THUMB_W / scale), scale=scale)
 
 
-def thumbnail_later(settings, port, project_root, project, rel, delay=2.5):
+def thumbnail_later(settings, port, project_root, project, rel, delay=2.5, strange=False):
     """Debounced background thumbnail: many saves in a row make one picture."""
     key = (str(project_root), rel)
     stamp = time.time()
@@ -631,7 +633,7 @@ def thumbnail_later(settings, port, project_root, project, rel, delay=2.5):
                 return
             _pending.pop(key, None)
         try:
-            thumbnail(settings, port, project_root, project, rel)
+            thumbnail(settings, port, project_root, project, rel, strange)
         except Exception:  # noqa: BLE001 - a thumbnail is never worth an error
             pass
     threading.Thread(target=run, daemon=True).start()
@@ -647,7 +649,7 @@ def thumbnails_all(settings, port, project_root, project, pages):
     def run():
         for rel in pages:
             try:
-                thumbnail(settings, port, project_root, project, rel)
+                thumbnail(settings, port, project_root, project, rel, strange=True)
                 state["done"] += 1
             except Exception:  # noqa: BLE001
                 state["failed"] += 1

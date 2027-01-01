@@ -1489,7 +1489,7 @@ def list_templates(project):
         has_studio = studio_render.thumb_path(ds_root, t["path"]).is_file()
         if not has_studio and not folder_thumb.is_file() and (ds, t["path"]) not in _THUMBS_ASKED and SETTINGS.get("_port"):
             _THUMBS_ASKED.add((ds, t["path"]))   # a template with no picture yet gets one, made in the background
-            studio_render.thumbnail_later(SETTINGS, SETTINGS["_port"], ds_root, ds, t["path"], delay=1.0)
+            studio_render.thumbnail_later(SETTINGS, SETTINGS["_port"], ds_root, ds, t["path"], delay=1.0, strange=True)
         temps.append({**t, "review": (reviews.get(t["path"]) or {}).get("status", ""),
                       "section": sections.get(t["path"], ""),
                       "studioThumb": has_studio, "folderThumb": folder_thumb.is_file()})

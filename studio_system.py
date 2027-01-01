@@ -11,6 +11,7 @@ import webbrowser
 from pathlib import Path
 
 WINDOWS, MAC = os.name == "nt", sys.platform == "darwin"
+LINUX = not WINDOWS and not MAC
 NAME = "Windows" if WINDOWS else "macOS" if MAC else "Linux"
 
 
