@@ -734,9 +734,6 @@ def _finish(root, req, job, ok, result):
     if notes:
         result = ((result or "").rstrip() + "\n\n" + "\n".join("- " + n for n in notes)).strip()
     with _jobs_lock:
-        job["state"] = "done" if ok else "error"
-        job["result"] = result
-        job["ended"] = time.time()
         log = list(job.get("log") or [])
     req["status"] = "done" if ok else "error"
     req["result"] = result
@@ -744,9 +741,15 @@ def _finish(root, req, job, ok, result):
     req["steps"] = steps_of(log)   # the reply's step line, and its details when opened
     notes = [x for x in log[:-60] if x in (job.get("notes") or ())]   # what the owner should know stays, however long the log
     req["log"] = notes + log[len(notes) - 60:]
-    _catch_up(root, req)
-    req.pop("looked", None)
-    _save_request(root, req)
+    try:
+        _catch_up(root, req)
+        req.pop("looked", None)
+        _save_request(root, req)
+    finally:   # now, and not before: who sees that it is done asks for the answer at once
+        with _jobs_lock:
+            job["result"] = result
+            job["ended"] = time.time()
+            job["state"] = "done" if ok else "error"
 
 
 # ---------------------------------------------------------------- what changed in the project

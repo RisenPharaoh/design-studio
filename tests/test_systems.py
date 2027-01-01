@@ -233,6 +233,35 @@ class Systems(unittest.TestCase):
         with on("Windows"), mock.patch.object(os, "replace", side_effect=PermissionError(13, "Access is denied")), self.assertRaises(PermissionError):
             studio_system.replace_file(new, there)   # but not for ever
 
+    def test_a_page_that_is_refused_for_a_moment(self):   # the editor showed the refusal in place of the page, and what was selected in it was lost
+        self.project(**{"index.html": "<!DOCTYPE html><title>Here</title>", "mark.svg": "<svg/>"})
+        server = studio.StudioServer(("127.0.0.1", 0), studio.Handler)
+        port = studio.SETTINGS["_port"] = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        read, tries = Path.read_bytes, []
+
+        def refused(p):
+            tries.append(p.name)
+            if tries.count(p.name) < 4:
+                raise PermissionError(13, "Permission denied")
+            return read(p)
+        for asked, there in (("index.html?studio=1", "<title>Here</title>"), ("mark.svg", "<svg/>")):
+            tries.clear()
+            with on("Windows"), mock.patch.object(Path, "read_bytes", refused), urlopen("http://127.0.0.1:%d/p/P/%s" % (port, asked), timeout=20) as r:
+                self.assertIn(there, r.read().decode("utf-8"))
+            self.assertEqual(len(tries), 4, asked)
+
+    def test_a_message_is_done_when_its_answer_can_be_read(self):   # who saw that it was done asked for the answer, and got an empty one
+        root, job, seen, save = self.tmp / "P", {"state": "running", "log": []}, [], studio_ai._save_request
+        with mock.patch.object(studio_ai, "_save_request", lambda folder, req: (seen.append(job["state"]), save(folder, req))):
+            studio_ai._finish(root, {"id": "r1", "chat": "c1"}, job, True, "Here it is.")
+        there = json.loads((root / ".studio" / "requests" / "r1.json").read_text(encoding="utf-8"))
+        self.assertEqual((seen, job["state"], job["result"], there["result"], there["status"]), (["running"], "done", "Here it is.", "Here it is.", "done"))
+        with mock.patch.object(studio_ai, "_save_request", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            studio_ai._finish(root, {"id": "r2", "chat": "c1"}, job := {"state": "running", "log": []}, False, "No.")
+        self.assertEqual(job["state"], "error", "it ends in any case")
+
     def test_a_picture_has_the_size_it_is_asked_for(self):   # a Mac's screen has two dots to a px, and so would the picture
         for system, said in (("Windows", 0), ("macOS", 1), ("Linux", 1)):
             asked = []

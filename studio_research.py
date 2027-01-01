@@ -188,12 +188,15 @@ def _run(settings, exe, root, rec, job, prompt, schema):
 def _end(root, rec, job, value, raw, error):
     with studio_ai._jobs_lock:
         log = list(job.get("log") or [])
-        job["state"] = "error" if error else "done"
-        job["result"] = error or "Done."
-        job["ended"] = time.time()
     rec.update(state="error" if error else "done", result=value, raw=(raw or "")[:20000], error=error,
                steps=studio_ai.steps_of(log), elapsed=round(time.time() - rec["created"], 1), log=log[-40:])
-    _save(root, rec)
+    try:
+        _save(root, rec)
+    finally:   # now, and not before: who sees that it is done asks for the result at once
+        with studio_ai._jobs_lock:
+            job["result"] = error or "Done."
+            job["ended"] = time.time()
+            job["state"] = "error" if error else "done"
 
 
 def _save(root, rec):
