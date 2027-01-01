@@ -1085,6 +1085,25 @@ class WhereThingsAre(Editor):
             self.assertEqual(b.at()[0], page, "and it stays there")
         self.assertTrue(b.js("document.querySelector('#frameWrap').hidden"), "the project's own page is there")
 
+    def test_a_copy_is_opened_only_of_a_page_that_is_open(self):   # every copy was, and so a page ran that nobody had opened yet
+        runs = SHEET.replace("</body>", "<script>fetch('/api/file', {method: 'POST', headers: {'X-Studio': '1'}, body: JSON.stringify({project: decodeURIComponent(location.pathname.split('/')[2]),"
+                                        " path: 'it-ran.txt', content: 'x'})})</script></body>")
+        b, project = self.b, self.project(**{"Programme.html": runs})
+        b.go("#/p/" + quote(project), "document.querySelector('#overview .ov-card')")
+        card = "[...document.querySelectorAll('#overview .ov-card')].find(x => x.title === %s)"
+        b.js((card % "'Programme.html'") + ".querySelector('.cmore').click()")
+        b.button("Duplicate", ".menu.floating")
+        b.wait(card % "'Programme-v2.html'", "the copy, beside the others")
+        time.sleep(1)
+        self.assertEqual(b.at(), ["", ""], "nothing is open")
+        self.assertIn("Duplicated as Programme-v2.html", b.toasts())
+        self.assertFalse((self.folder / "it-ran.txt").exists())
+        b.open("Fair poster")
+        b.js("document.querySelector('#leftTabs [data-tab=files]').click()")
+        b.js("[...document.querySelectorAll('#fileTree .node')].find(n => n.dataset.path === 'Fair poster.html').querySelector('.more').click()")
+        b.button("Duplicate", ".menu.floating")
+        self.until(lambda: b.at() == ["Fair poster-v2.html"] * 2, "the copy of the page that was open")
+
     def test_a_comment_stays_with_the_words_it_was_written_on(self):   # when a part before it was deleted, its pin went to the next one
         b, project = self.b, self.project()
         b.editor("Fair poster.html", project)

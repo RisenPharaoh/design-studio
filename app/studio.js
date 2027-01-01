@@ -1730,7 +1730,7 @@
         if (v === null) return;
         try { const r2 = await api('pages/section', { project: S.project, path, section: v }); S.meta = Object.assign(S.meta || {}, { sections: r2.sections }); renderPages(); if (!S.path) renderOverview(); } catch (e) { toast(e.message, true); }
       } }) : null,
-      el('button', { text: 'Duplicate', onclick: async () => { m.remove(); try { const x = await api('duplicate', { project: S.project, path }); await reloadTree(); go(S.project, x.path); toast('Duplicated as ' + x.path); } catch (e) { toast(e.message, true); } } }),
+      el('button', { text: 'Duplicate', onclick: async () => { m.remove(); try { const x = await api('duplicate', { project: S.project, path }); await reloadTree(); if (S.path === path) go(S.project, x.path); toast('Duplicated as ' + x.path); } catch (e) { toast(e.message, true); } } }),
       el('button', { text: 'Rename…', onclick: async () => {
         m.remove(); let v = await askText('Rename', path, 'Rename'); if (!v || v === path) return;
         const end = (path.match(/(\.dc)?\.html?$/i) || [''])[0];
