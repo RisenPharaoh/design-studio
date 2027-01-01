@@ -506,6 +506,115 @@ class Systems(unittest.TestCase):
         self.assertEqual(studio.rename("Poster", "index.html", "start.html"), {"path": "start.html"})
         self.assertIn(b"data:image/svg+xml", studio.export_standalone("Poster", "start.html").encode("utf-8"))
 
+    # ---- links in a project (what leads out of one: test_public.py)
+
+    def project(self, name="P", **files):
+        self.sandbox()
+        root = self.tmp / "projects" / name
+        for f, text in files.items():
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_text(text, encoding="utf-8")
+        return root
+
+    def link(self, at, to):
+        at.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            at.symlink_to(Path(to), target_is_directory=(at.parent / to).is_dir())   # (as a Path: Windows follows no link that is written with "/")
+        except OSError:
+            self.skipTest("a link takes a right on Windows that not everybody has")
+
+    def test_a_link_is_renamed_copied_and_deleted_itself(self):   # it was the file that it leads to, and the link led nowhere from then on
+        root = self.project(**{"versions/spring.html": "spring"})
+        away, spring = self.tmp / "away.html", root / "versions" / "spring.html"
+        away.write_text("away", encoding="utf-8")
+        studio.snapshot("P", "versions/spring.html", "One")
+        self.link(root / "menu.html", "versions/spring.html")
+        self.link(root / "out.html", away)
+        self.assertEqual(studio.duplicate("P", "menu.html"), {"path": "menu-v2.html"})
+        self.assertEqual(((root / "menu-v2.html").is_symlink(), (root / "menu-v2.html").read_text(encoding="utf-8")), (False, "spring"))
+        self.assertEqual(studio.rename("P", "menu.html", "now.html"), {"path": "now.html"})
+        self.assertEqual(studio.rename("P", "now.html", "old/now.html"), {"path": "old/now.html"})
+        self.assertEqual((root / "old" / "now.html").read_text(encoding="utf-8"), "spring", "it leads there from another folder too")
+        for old, new in (("old/now.html", "versions/spring.html"), ("versions/spring.html", "old/now.html")):   # onto each other
+            with self.assertRaisesRegex(studio.StudioError, "already exists"):
+                studio.rename("P", old, new)
+        for name in ("old/now.html", "out.html"):
+            gone = root / studio.delete("P", name)["trashed"]
+            self.assertTrue(gone.is_symlink(), name)
+            self.assertFalse(os.path.lexists(root / name), name)
+        self.assertEqual((spring.read_text(encoding="utf-8"), away.read_text(encoding="utf-8")), ("spring", "away"))
+        self.assertEqual(len(studio.history_index("P", "versions/spring.html")), 1, "what it leads to keeps its own")
+
+    @unittest.skipUnless(NT and hasattr(os.path, "isjunction"), "a junction is what Windows has, and Python 3.12 is the first that knows it")
+    def test_a_junction_is_renamed_and_deleted_itself(self):
+        import _winapi
+        root = self.project(**{"versions/spring.html": "spring"})
+        _winapi.CreateJunction(str(root / "versions"), str(root / "now"))
+        self.assertEqual(studio.rename("P", "now", "today"), {"path": "today"})
+        self.assertEqual((root / "today" / "spring.html").read_text(encoding="utf-8"), "spring")
+        studio.delete("P", "today")
+        self.assertFalse((root / "today").exists())
+        self.assertEqual((root / "versions" / "spring.html").read_text(encoding="utf-8"), "spring")
+
+    def test_a_copy_has_files_of_its_own(self):   # a link with a full path led into the original: the copy's page got none of it, and its ZIP lacked it
+        root = self.project(**{"photos/2025.svg": "2025"})
+        self.link(root / "photos" / "now.svg", root / "photos" / "2025.svg")
+        self.link(root / "photos" / "this one.svg", "2025.svg")
+        self.link(root / "photos" / "round about.svg", "../../P/photos/2025.svg")
+        self.link(root / "out.svg", self.tmp / "out.svg")
+        studio.duplicate_project("P", "Q")
+        copy = root.with_name("Q")
+        self.assertEqual([os.readlink(copy / "photos" / f) for f in ("now.svg", "this one.svg", "round about.svg")], ["2025.svg"] * 3)
+        self.assertTrue(os.path.samefile(copy / "photos" / "now.svg", copy / "photos" / "2025.svg"))
+        self.assertEqual(Path(os.readlink(copy / "out.svg")).name, "out.svg")
+        self.assertEqual(studio.duplicate("P", "photos"), {"path": "photos-v2"})
+        self.assertEqual(os.readlink(root / "photos-v2" / "now.svg"), "2025.svg")
+
+    def test_what_a_design_system_links_to_in_itself_comes_along(self):
+        self.project("Kit", **{"_ds_manifest.json": "{}", "brand/logo.svg": "logo", "brand/wash/blue.svg": "blue", "components/stage-v2.js": "stage"})
+        root = self.tmp / "projects" / "Kit"
+        (self.tmp / "out.js").write_text("out", encoding="utf-8")
+        for at, to in (("assets/logos/logo.svg", "../../brand/logo.svg"), ("assets/logos/this-year", "../../brand/wash"), ("components/stage.js", "stage-v2.js"),
+                       ("components/round", "."), ("assets/logos/up", ".."), ("brand/wash/on", "../../assets/logos"), ("components/none.js", "nothing.js"), ("components/out.js", self.tmp / "out.js")):
+            self.link(root / at, to)
+        studio.new_project("New", "Kit", starter=False)
+        made = self.tmp / "projects" / "New" / "_ds" / "kit"
+        self.assertEqual(sorted(p.relative_to(made).as_posix() for p in made.rglob("*") if p.is_file()),
+                         ["_ds_manifest.json", "assets/logos/logo.svg", "assets/logos/this-year/blue.svg", "components/stage-v2.js", "components/stage.js"],
+                         "and nothing goes round in a circle")
+        self.assertFalse([p for p in made.rglob("*") if p.is_symlink()])
+
+    # ---- pages and projects
+
+    def test_a_page_from_a_template_works_where_it_is_made(self):   # a deck was an empty page: what draws it stayed beside the template
+        self.project("Kit", **{"_ds_manifest.json": "{}", "colors_and_type.css": ":root {}"})
+        studio.new_project("P", "Kit", starter=False)
+        for kind, part in (("slides", "deck-stage.js"), ("3d", "three-d-stage.js"), ("animation", "anim-stage.js")):
+            made = studio.new_design("Kit", "My " + kind, kind=kind)["path"]
+            page = studio.new_design("P", "From " + kind, from_ds="Kit", from_path=made)["path"]
+            again = studio.new_design("Kit", "More " + kind, from_path=made)["path"]
+            for project, rel in (("Kit", made), ("P", page), ("Kit", again)):
+                f = self.tmp / "projects" / project / rel
+                self.assertIn(part, f.read_text(encoding="utf-8"))
+                self.assertTrue((f.parent / part).is_file(), rel)
+
+    def test_a_folder_that_is_named_like_a_page(self):   # it was the project's main page, which never got a picture
+        self.project(**{"index.html": "one", "shots.html/note.txt": "no page"})
+        (p, ) = studio.list_projects()
+        self.assertEqual((p["pages"], p["mainPage"]), (1, "index.html"))
+
+    def test_the_sample_without_a_browser(self):   # the projects were there, and the page said that no Edge or Chrome was found, and showed none
+        self.sandbox()
+        server = studio.StudioServer(("127.0.0.1", 0), studio.Handler)
+        port = studio.SETTINGS["_port"] = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        with mock.patch.object(studio_render, "find_browser", lambda settings=None: None), \
+                urlopen(Request("http://127.0.0.1:%d/api/sample" % port, data=b"{}", headers={"X-Studio": "1"}), timeout=60) as r:
+            said = json.loads(r.read().decode("utf-8"))
+        self.assertGreater(len(said["added"]), 1)
+        self.assertEqual({p["id"] for p in studio.list_projects()}, set(said["added"]))
+
     def test_two_folders_that_differ_in_a_capital_letter(self):   # there are disks for a Mac that take them for two, too
         self.sandbox()
         projects = studio.projects_dir()

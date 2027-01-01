@@ -749,7 +749,9 @@ Promise.all(%s.map(a => fetch(a).then(r => r.text().then(t => r.status + (/secre
         self.assertEqual(lock, files)
         for what, more in (("export/zip", {}), ("export/handoff", {"path": "asks.html"})):
             with zipfile.ZipFile(io.BytesIO(get_bytes(what, project=project, **more))) as z:
-                self.assertEqual([n for n in z.namelist() if secret in z.read(n)], [], what)
+                out = [n for n in z.namelist() if secret in z.read(n)]
+                self.assertEqual([n for n in out if files or "/folder/" not in n], [], what)
+                self.assertEqual(bool(out), not files, "a junction on Windows is made by nobody but its owner: that folder comes along")
                 self.assertTrue(any(n.endswith("asks.html") for n in z.namelist()), what)
                 if what == "export/zip":
                     self.assertEqual("project/near.html" in z.namelist(), files, "a link that stays in the project is packed")
@@ -769,13 +771,18 @@ Promise.all(%s.map(a => fetch(a).then(r => r.text().then(t => r.status + (/secre
         post("projects/new", {"name": "From a system with links", "designSystem": system.name})
         made = S["projects"] / "From a system with links"
         self.assertTrue(list(made.rglob("colors_and_type.css")))
-        self.assertEqual([f for f in made.rglob("*") if f.is_file() and secret in f.read_bytes()], [])
+        self.assertEqual([f for f in made.rglob("*") if f.is_file() and secret in f.read_bytes() and (files or "assets" not in f.parts)], [])
 
     def test_a_copy_that_fails_leaves_nothing_behind(self):   # half a project stayed, and the next try said that the name was taken
         folder = S["projects"] / "Cannot be copied"
         folder.mkdir()
         (folder / "one.html").write_text("one", encoding="utf-8")
         (folder / "two.html").write_text("two", encoding="utf-8")
+        (folder / "kept").mkdir()   # write-protected, as git's own files are
+        (folder / "kept" / "three.txt").write_text("three", encoding="utf-8")
+        (folder / "kept" / "three.txt").chmod(0o444)
+        (folder / "kept").chmod(0o555)
+        self.addCleanup(lambda: [os.chmod(p, 0o755) for name in (folder.name, "A copy") for p in (S["projects"] / name).glob("kept")])
         held = None
         if os.name == "nt":   # another program holds it
             import ctypes
@@ -788,7 +795,7 @@ Promise.all(%s.map(a => fetch(a).then(r => r.text().then(t => r.status + (/secre
         with self.assertRaises(HTTPError) as e:
             post("projects/duplicate", {"project": folder.name, "name": "A copy"})
         said = json.loads(e.exception.read().decode("utf-8"))["error"]
-        self.assertRegex(said, r"^Cannot be copied could not be copied: .*(denied|used by another)")
+        self.assertRegex(said, r"^Cannot be copied/two\.html could not be copied, so there is no copy: .*(denied|used by another)")
         self.assertFalse((S["projects"] / "A copy").exists())
         if os.name == "nt":
             ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held))

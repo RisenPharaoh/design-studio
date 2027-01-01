@@ -190,8 +190,31 @@ def safe_path(project, rel, must_exist=True):
 
 def within(root, p):
     """Whether a file lies in this folder, also after the links on the way to it. On a Mac and on Linux git makes real links, so a project from
-    somebody else can hold some, and what they lead to is no part of it. (safe_path sees to that for every path that is asked for by its name.)"""
+    somebody else can hold some, and what they lead to is no part of it. (safe_path sees to that for every path that is asked for by its name.)
+    A junction on Windows is the person's own work, since neither git nor an import makes one: what it leads to is copied and packed as ever."""
+    if studio_system.WINDOWS and not any(x.is_symlink() for x in (p, *p.parents) if root in x.parents):
+        return True
     return root.resolve() in p.resolve().parents
+
+
+def leads_out(root, f):
+    """Whether this file, found while walking through the folder, is a link to something outside it. (The walk doesn't go into linked folders.)"""
+    return f.is_symlink() and not within(root, f)
+
+
+def is_link(p):
+    return p.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(p)   # (Python knows a junction from 3.12 on)
+
+
+def entry(project, rel):
+    """What has this name in the project, for a change to the thing itself and not to its content: from safe_path comes what a link leads to,
+    and to delete that is not what was asked for."""
+    folder, _, name = (rel or "").replace("\\", "/").strip("/").rpartition("/")
+    if name not in ("", ".", ".."):
+        named = safe_path(project, folder, must_exist=False) / name
+        if is_link(named):
+            return named
+    return safe_path(project, rel)
 
 
 def in_studio_dir(rel):
@@ -287,7 +310,7 @@ def list_projects():
             continue
         pages = []
         for p in d.rglob("*.html"):
-            if STUDIO_DIR in p.parts or p.relative_to(d).parts[0] == "skills":   # skills/: a skill's text, not designs
+            if STUDIO_DIR in p.parts or p.relative_to(d).parts[0] == "skills" or p.is_dir():   # skills/: a skill's text, not designs
                 continue
             pages.append(p)
         meta = {}
@@ -572,24 +595,46 @@ def _copy_folder(src, dst, leave=()):
         raise StudioError("Something with that name already exists.")
     try:
         shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns(*leave), dirs_exist_ok=True)
+        whole, copy = Path(os.path.realpath(src)), Path(os.path.realpath(dst))
+        for f in [f for f in dst.rglob("*") if f.is_symlink()]:
+            to, now = (Path(os.path.realpath(x)) for x in (src / f.relative_to(dst), f))
+            if whole in (to, *to.parents) and copy not in (now, *now.parents):   # one with a full path would lead from the copy into the original
+                own = dst / to.relative_to(whole)
+                f.unlink()
+                f.symlink_to(os.path.relpath(own, f.parent), target_is_directory=own.is_dir())
     except (OSError, shutil.Error) as e:
-        shutil.rmtree(dst, ignore_errors=True)
-        why = e.args[0][0][2] if isinstance(e, shutil.Error) and isinstance(e.args[0], list) else e.strerror or e   # (it lists what it could not copy: from, to, why)
-        raise StudioError("%s could not be copied: %s" % (src.name, why))
+        _clear(dst)
+        what, why = src.name, e.strerror or e
+        if isinstance(e, shutil.Error) and isinstance(e.args[0], list):   # what it could not copy: from, to, why
+            what, why = Path(e.args[0][0][0]).relative_to(src.parent).as_posix(), e.args[0][0][2]
+        raise StudioError("%s could not be copied, so there is no copy: %s" % (what, why))
+
+
+def _clear(folder):
+    """Take a folder away that the studio has just made, also what is write-protected in it, as git's own files are."""
+    def again(do, path, _):
+        try:
+            for p in (Path(path).parent, Path(path)):
+                if folder in (p, *p.parents) and not p.is_symlink():
+                    os.chmod(p, 0o700)
+            do(path)
+        except (OSError, TypeError):
+            pass
+    shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": again})
 
 
 def duplicate(project, rel, new_rel=None):
     if not (rel or "").strip("/\\ "):
         raise StudioError("No file was given.")
-    src = safe_path(project, rel)
+    src, named = safe_path(project, rel), entry(project, rel)   # the copy of a link lies beside the link, and is no link
     if not new_rel:
-        stem, suffix = src.name, ""
-        m = None if src.is_dir() else re.match(r"^(.+?)((?:\.dc)?\.html?|\.[A-Za-z0-9]{1,10})$", src.name)
+        stem, suffix = named.name, ""
+        m = None if src.is_dir() else re.match(r"^(.+?)((?:\.dc)?\.html?|\.[A-Za-z0-9]{1,10})$", named.name)
         if m:   # "photo-v2.png", not "photo.png-v2", which is no picture any more
             stem, suffix = m.group(1), m.group(2)
         n = 2
         while True:
-            cand = src.with_name(f"{stem}-v{n}{suffix}")
+            cand = named.with_name(f"{stem}-v{n}{suffix}")
             if not cand.exists():
                 break
             n += 1
@@ -610,65 +655,72 @@ def duplicate(project, rel, new_rel=None):
 def rename(project, rel, new_rel):
     if not (rel or "").strip("/\\ "):
         raise StudioError("No file was given.")
-    src = safe_path(project, rel)
+    src = entry(project, rel)
     if not (new_rel or "").strip("/\\ ") or in_studio_dir(new_rel):
         raise StudioError("Give it a new name.")
+    link, root = is_link(src), project_root(project).resolve()
     dst = safe_path(project, new_rel, must_exist=False)
     # Windows reports an existing file's own spelling, so compare with the name as typed.
     new_name = Path(new_rel.replace("\\", "/").rstrip("/")).name
-    case_only = dst.exists() and os.path.samefile(src, dst) and src.name != new_name
+    folder = safe_path(project, new_rel.replace("\\", "/").strip("/").rpartition("/")[0], must_exist=False)
+    one, other = (unicodedata.normalize("NFC", n).casefold() for n in (src.name, new_name))   # (a link that leads to the file is the same file, too)
+    case_only = not link and folder == src.parent and src.name != new_name and one == other and dst.exists() and os.path.samefile(src, dst)
     if case_only:
         dst = dst.with_name(new_name)
     elif dst.exists():
         raise StudioError("A file with that name already exists.")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    old_h = history_dir(project, rel)
-    old_norm = rel_of(project, src)
-    if case_only:   # Windows sees "Menu.html" and "menu.html" as one file: go through a temporary name
+    old_h = None if link else history_dir(project, rel)   # what a link leads to keeps its own
+    old_norm = src.relative_to(root).as_posix()
+    if link and src.parent != dst.parent and not os.path.isabs(os.readlink(src)):   # the way to what it leads to starts in another folder now
+        dst.symlink_to(os.path.relpath(os.path.realpath(src), dst.parent), target_is_directory=src.is_dir())
+        src.unlink()
+    elif case_only:   # Windows sees "Menu.html" and "menu.html" as one file: go through a temporary name
         tmp = src.with_name(src.name + ".rename-" + uuid.uuid4().hex[:6])
         os.replace(src, tmp)
         os.replace(tmp, dst)
     else:
         os.replace(src, dst)
-    new_h = history_dir(project, new_rel)
-    if old_h.exists() and not case_only:
+    new_norm = dst.relative_to(root).as_posix()
+    if old_h and old_h.exists() and not case_only:
+        new_h = history_dir(project, new_rel)
         if new_h.exists():   # left by a file once at the new name: set it aside, so this file keeps its own
-            aside = studio_path(project, "trash", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4], ".history", *rel_of(project, dst).split("/"))
+            aside = studio_path(project, "trash", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4], ".history", *new_norm.split("/"))
             aside.parent.mkdir(parents=True, exist_ok=True)
             os.replace(new_h, aside)
         new_h.parent.mkdir(parents=True, exist_ok=True)
         os.replace(old_h, new_h)
-    _move_sections(project, old_norm, rel_of(project, dst))   # its section on the project page goes with it
-    _move_page_notes(project, old_norm, rel_of(project, dst))   # and its comments and review status
+    _move_sections(project, old_norm, new_norm)   # its section on the project page goes with it
+    _move_page_notes(project, old_norm, new_norm)   # and its comments and review status
     try:
         import studio_ai
-        studio_ai.move_author(project_root(project), old_norm, rel_of(project, dst))   # and the record of who made it
-        studio_ai.move_requests(project_root(project), old_norm, rel_of(project, dst))   # and what the chat says of it
+        studio_ai.move_author(project_root(project), old_norm, new_norm)   # and the record of who made it
+        studio_ai.move_requests(project_root(project), old_norm, new_norm)   # and what the chat says of it
     except Exception:  # noqa: BLE001
         pass
-    return {"path": rel_of(project, dst)}
+    return {"path": new_norm}
 
 
 def delete(project, rel):
     if not (rel or "").strip("/\\ "):
         raise StudioError("No file was given.")
-    src = safe_path(project, rel)
-    if src == project_root(project).resolve():
+    src, root = entry(project, rel), project_root(project).resolve()
+    if src == root:
         raise StudioError("The project itself is deleted from the home page.")
     # One folder per delete, so deleting the same name twice in a second keeps both copies.
     trash = studio_path(project, "trash", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4])
-    srel = rel_of(project, src)
+    srel = src.relative_to(root).as_posix()
     dst = trash / srel
     dst.parent.mkdir(parents=True, exist_ok=True)
-    hist = history_dir(project, rel)
+    hist = None if is_link(src) else history_dir(project, rel)   # what a link leads to is still there, and keeps its own
     os.replace(src, dst)
     # Its history goes with it (trash/<when>/.history/...), so a new file given the same name starts afresh.
-    if hist.exists():
+    if hist and hist.exists():
         keep = trash / ".history" / srel
         keep.parent.mkdir(parents=True, exist_ok=True)
         os.replace(hist, keep)
     _move_sections(project, srel)
-    return {"trashed": rel_of(project, dst)}
+    return {"trashed": dst.relative_to(project_root(project)).as_posix()}
 
 
 # ---------------------------------------------------------------- props (Tweaks) and EDITMODE
@@ -846,7 +898,7 @@ def export_zip(project):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(root.rglob("*")):
-            if f.is_file() and within(root, f) and STUDIO_DIR not in f.relative_to(root).parts and not studio_system.passing(f.name):
+            if f.is_file() and not leads_out(root, f) and STUDIO_DIR not in f.relative_to(root).parts and not studio_system.passing(f.name):
                 z.write(f, "project/" + f.relative_to(root).as_posix())
     return buf.getvalue()
 
@@ -1257,7 +1309,7 @@ def export_handoff(project, rel):
         lines += ["", "## Brand rules", "", studio_brand.HANDOFF_RULES]
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for p in root.rglob("*"):
-                if not p.is_file() or not within(root, p) or STUDIO_DIR in p.relative_to(root).parts or studio_system.passing(p.name):
+                if not p.is_file() or leads_out(root, p) or STUDIO_DIR in p.relative_to(root).parts or studio_system.passing(p.name):
                     continue
                 r = p.relative_to(root).as_posix()
                 if p.suffix.lower() in (".html", ".htm") and r != rel_of(project, page):
@@ -1344,6 +1396,17 @@ def _newest_support(ds_root):
 STARTER_PAGE = studio_brand.STARTER_PAGE   # the Letter page a new project starts from (the house brand's)
 
 
+def _not_its_own(root):
+    """For copytree: what a design system reaches through a link in itself comes along as a file. Left out are links that lead out of it or
+    nowhere, and those that would go round in a circle: to a folder they lie in, or from one linked folder into the next."""
+    def leave(folder, names):
+        here = Path(folder)
+        inner, above = any(x.is_symlink() for x in (here, *here.parents) if root in x.parents), (here.resolve(), *here.resolve().parents)
+        links = [f for f in (here / n for n in names) if f.is_symlink()]
+        return [f.name for f in links if not f.exists() or not within(root, f) or (f.is_dir() and (inner or f.resolve() in above))]
+    return leave
+
+
 def new_project(name, ds_project, starter=True, kind=None):
     """A project using a design system: its own copy of the system, and (unless starter is false, as when the
     home page's composer makes it from a template) a starter Letter page, or a kind's starting file (Slides,
@@ -1367,7 +1430,7 @@ def new_project(name, ds_project, starter=True, kind=None):
             shutil.copy2(ds_root / f, target / f)
     for d in DS_FOLDERS:
         if (ds_root / d).is_dir() and within(ds_root, ds_root / d):
-            shutil.copytree(ds_root / d, target / d, ignore=lambda folder, names: [n for n in names if (Path(folder) / n).is_symlink()])
+            shutil.copytree(ds_root / d, target / d, ignore=_not_its_own(ds_root))
     sup = _newest_support(ds_root)
     if sup:
         shutil.copy2(sup, dest / "support.js")
@@ -1791,6 +1854,12 @@ def new_design(project, name, from_ds=None, from_path=None, kind=None):
     write_text(dest, text)
     if not from_path and studio_kinds.get(kind):
         studio_kinds.copy_components(kind, dest.parent)
+    if from_path:   # what its format is built on lies beside the template: deck-stage.js for slides, three-d-stage.js for a 3D object
+        for part in sorted(set(re.findall(r"""<script\b[^>]*\bsrc=["'](?:\./)?([\w.-]+\.js)["']""", text))):
+            beside = src_dir / part
+            there = beside if beside.is_file() and within(src_root, beside) else studio_kinds.COMPONENTS / part
+            if there.is_file() and not (dest.parent / part).exists():
+                shutil.copy2(there, dest.parent / part)
     if in_ds and from_path:   # a template made from another joins its section on the project page
         section = (project_meta(project).get("sections") or {}).get(rel_of(project, safe_path(from_ds or ds, from_path)) if (from_ds or ds) == project else "", "")
         if section:
@@ -2829,7 +2898,8 @@ class Handler(BaseHTTPRequestHandler):
         if api in ("import", "sample"):
             r = import_sample() if api == "sample" else import_zip(b.get("zipPath", ""))
             if api == "sample":   # the first look at them is not at empty boxes
-                for name in r["added"]:
+                import studio_render
+                for name in r["added"] if studio_render.find_browser(SETTINGS) else []:
                     picture_all(name)
             return self.send_json(dict(r, message=import_report(r)))
         if api in ("phone/on", "phone/off", "phone/pair", "phone/forget"):
