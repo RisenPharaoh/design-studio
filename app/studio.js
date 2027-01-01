@@ -1345,7 +1345,8 @@
   const MAIN_ENGINES = ['claude-code', 'codex', 'own-llm'];
   // The Claude models to choose from: one setting (studio-settings.json "model") shown on the home page's composer
   // and in the chat, so a choice in either shows in both
-  const MODELS = [['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-2', 'Fable 5.2']];
+  const MODELS = [['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-2', 'Fable 5.2'],
+    ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']];   // the first is the one that studio.py starts with
   const modelLabel = id => (MODELS.find(m => m[0] === id) || [id, id])[1];
   const usesClaudeModel = () => !S.engine || ['claude-code', 'api', 'queue'].includes(S.engine.chosen);
   function engineModelText() {   // what the composer's chip shows under the engine's name
@@ -1368,7 +1369,10 @@
       S.settings = await api('settings', { model: id });
       showModel(S.settings.model || id);
       toast('Model: ' + modelLabel(S.settings.model || id));
-    } catch (e) { toast(e.message, true); showModel(S.settings && S.settings.model); }
+    } catch (e) { toast(e.message, true); showModel(S.settings && S.settings.model); return; }
+    await loadEngine(true);   // there can be two of Claude Code, and only the newer one knows it
+    const needs = S.engine && S.engine.chosen === 'claude-code' && S.engine['claude-code'].needs;
+    if (needs) toast(needs, true, 12000);
   }
   api('settings').then(s => { S.settings = s; showModel(s.model); if (!onWindows()) $('#importPath').placeholder = '~/Downloads/Claude Design projects.zip'; }).catch(() => {});
   async function loadEngine(fresh) {

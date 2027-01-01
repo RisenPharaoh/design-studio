@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DS = "Sample Design System"
 PROJECT = "Sample Project"
 PAGE = "New page.dc.html"
+NEWEST = "claude-opus-5-6"
 PORT = 8795
 S = {}
 
@@ -440,7 +441,7 @@ class T5Engines(unittest.TestCase):
         cls.llm.httpd.shutdown()
 
     def tearDown(self):
-        post("settings", {"engine": "queue", "claude_path": str(S["fake_claude"]), "codex_path": str(S["fake_codex"]), "codex_model": "", "own_llm": {"url": ""}})
+        post("settings", {"engine": "queue", "claude_path": str(S["fake_claude"]), "codex_path": str(S["fake_codex"]), "codex_model": "", "own_llm": {"url": ""}, "model": NEWEST})
 
     def test_queue(self):
         r = post("ai", {"project": PROJECT, "path": PAGE, "instruction": "Make the title bigger", "engine": "queue"})
@@ -473,11 +474,38 @@ class T5Engines(unittest.TestCase):
         version = S["tmp"] / "fake-claude.log.version"   # an older Claude Code: the log says what it doesn't keep out
         version.write_text("2.1.300 (Claude Code)", encoding="utf-8")
         self.addCleanup(version.unlink)
+        post("settings", {"model": "claude-opus-5-5"})   # it knows that one
         os.utime(S["fake_claude"], (time.time() + 60, time.time() + 60))   # as after an update
         j, _ = run_job({"project": PROJECT, "path": PAGE, "instruction": "Mark the page"})
         self.assertTrue(any("Your Claude Code is 2.1.300." in line for line in j["log"]), j["log"])
         self.assertEqual(get("engine", fresh="1")["claude-code"]["note"], "ready, but version 2.1.300 is too old: update it to 2.1.314 or newer")
         self.assertTrue(get("engine")["claude-code"]["old"], "Settings says 'Too old', not 'Ready'")
+
+    def test_a_model_that_only_a_newer_claude_code_knows(self):   # "There's an issue with the selected model … Run --model to pick a different model."
+        version, log = S["tmp"] / "fake-claude.log.version", S["tmp"] / "fake-claude.log"
+        version.write_text("2.1.340 (Claude Code)", encoding="utf-8")
+        self.addCleanup(lambda: (version.unlink(), os.utime(S["fake_claude"], (time.time() + 110, time.time() + 110))))
+        os.utime(S["fake_claude"], (time.time() + 90, time.time() + 90))
+        post("settings", {"claude_path": str(S["fake_claude"]), "engine": "claude-code", "model": NEWEST})
+        said = "Opus 5.6 needs Claude Code 2.1.354 or newer, and yours is 2.1.340. Until you update it (claude update), Opus 5.5 does the work."
+        there = get("engine", fresh="1")["claude-code"]
+        self.assertEqual((there["available"], there["needs"], there["note"]), (True, said, "ready (version 2.1.340). " + said[:-1]))
+        before = log.read_text(encoding="utf-8") if log.exists() else ""
+        self.addCleanup(lambda: log.write_text(before, encoding="utf-8"))   # (the others look at all that is in it)
+        asked = lambda: [json.loads(x)["model"] for x in log.read_text(encoding="utf-8")[len(before):].splitlines()]
+        j, req = run_job({"project": PROJECT, "path": PAGE, "instruction": "Mark the page"})   # the one before it does the work, and is named
+        self.assertEqual((j["state"], req["model"], req["model_label"], set(asked())), ("done", "claude-opus-5-5", "Opus 5.5", {"claude-opus-5-5"}))
+        self.assertIn(said, j["log"])
+        self.assertIn('<!-- made-by: engine="claude-code" model="claude-opus-5-5"', disk(PROJECT, PAGE))
+        post("settings", {"model": "claude-opus-5-5"})
+        self.assertEqual(get("engine", fresh="1")["claude-code"]["needs"], "")
+        version.write_text("2.1.316 (Claude Code)", encoding="utf-8")   # and where there is none before it
+        os.utime(S["fake_claude"], (time.time() + 100, time.time() + 100))
+        post("settings", {"model": "claude-fable-5-2"})
+        many = len(asked())
+        j, req = run_job({"project": PROJECT, "path": PAGE, "instruction": "Mark the page"})
+        self.assertEqual((j["state"], req["result"]), ("error", "Fable 5.2 needs Claude Code 2.1.321 or newer, and yours is 2.1.316. Update it (claude update), or choose another model."))
+        self.assertEqual(len(asked()), many, "it was not started")
 
     def test_claude_code_from_npm(self):
         """npm installs a claude.cmd. Windows would hand its arguments to the command shell, so the studio starts the program behind it. On a Mac
@@ -492,7 +520,7 @@ class T5Engines(unittest.TestCase):
                              '"%dp0%\\..\\fake\\claude.exe"   %*\r\n', encoding="ascii", newline="")
         os.utime(S["fake_claude"], (time.time() + 120, time.time() + 120))   # the test before had it say another version
         post("settings", {"claude_path": str(start), "engine": "claude-code"})
-        self.assertEqual(get("engine", fresh="1")["claude-code"]["note"], "ready (version 2.1.353)")
+        self.assertEqual(get("engine", fresh="1")["claude-code"]["note"], "ready (version 2.1.354)")
         root = S["projects"] / "B&B"
         (root / ".claude").mkdir(parents=True)
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)

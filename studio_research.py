@@ -155,6 +155,9 @@ def _run_locked(settings, exe, root, rec, job, prompt, schema):
 
 def _run(settings, exe, root, rec, job, prompt, schema):
     full = prompt + RULES + json.dumps(schema, ensure_ascii=False)
+    settings, instead = studio_ai._with_model(exe, settings)
+    if instead:
+        studio_ai._log(job, instead)
     studio_ai._log(job, "Starting Claude Code (web search only)…")
     ok, reply, sid, _ = studio_ai._claude_turn(exe, settings, root, [], full, job, tools=("WebSearch", "WebFetch"),
                                                files=False, brief=False, limit=LIMIT)

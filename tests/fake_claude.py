@@ -17,7 +17,7 @@ if args[:2] == ["auth", "status"]:
     sys.exit(0)
 if args == ["--version"]:   # a test can write another one beside the log
     told = Path(os.environ.get("FAKE_CLAUDE_LOG", "") + ".version")
-    print(told.read_text(encoding="utf-8") if told.is_file() else "2.1.353 (Claude Code)")
+    print(told.read_text(encoding="utf-8") if told.is_file() else "2.1.354 (Claude Code)")
     sys.exit(0)
 
 prompt = args[args.index("-p") + 1] if "-p" in args else ""
@@ -28,6 +28,7 @@ if log:
         f.write(json.dumps({"resume": resume, "prompt": prompt[:6000], "brief": "--append-system-prompt-file" in args,
                             "sources": args[args.index("--setting-sources") + 1] if "--setting-sources" in args else None,
                             "add": args[args.index("--add-dir") + 1] if "--add-dir" in args else None,
+                            "model": args[args.index("--model") + 1] if "--model" in args else None,
                             "loads": os.environ.get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"),
                             "settings": json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {},
                             "tools": args[args.index("--allowedTools") + 1:] if "--allowedTools" in args else []}) + "\n")

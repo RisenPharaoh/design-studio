@@ -56,14 +56,41 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 
 # ---------------------------------------------------------------- engine discovery
 
+MODEL = "claude-opus-5-6"   # where none is chosen
+# The first Claude Code that knows a model, and which model does the work for an older one. (Those before NEEDED are too old in any case.)
+MODEL_NEEDS = {"claude-opus-5-6": ((2, 1, 354), "claude-opus-5-5"), "claude-sonnet-5-6": ((2, 1, 354), "claude-sonnet-5-5"),
+               "claude-fable-5-2": ((2, 1, 321), "")}
+
+
+def _model_needs(exe, settings):
+    """What to say when this Claude Code is too old for the model that is chosen, else "". By itself it says only that there is an issue with it."""
+    needs, before = MODEL_NEEDS.get(settings.get("model")) or (None, "")
+    version = _claude_version(exe, Path(exe).stat().st_mtime) if needs else None
+    if not version or version >= needs:
+        return ""
+    return "%s needs Claude Code %d.%d.%d or newer, and yours is %d.%d.%d. " % ((model_label(settings["model"]),) + needs + version) + (
+        "Until you update it (claude update), %s does the work." % model_label(before) if before else "Update it (claude update), or choose another model.")
+
+
+def _with_model(exe, settings):
+    """(the settings for a turn with this Claude Code, what to tell the person about it). A new model is no reason that nothing works any more
+    where Claude Code wasn't updated yet: the one before it does the work."""
+    said = _model_needs(exe, settings) if exe else ""
+    before = MODEL_NEEDS[settings["model"]][1] if said else ""
+    return (dict(settings, model=before), said) if before else (settings, "")
+
+
 def _version_key(p):
     return [int(n) for n in re.findall(r"\d+", str(p))]
 
 
 def find_claude(settings):
-    cand = []
-    if settings.get("claude_path"):
-        cand.append(Path(settings["claude_path"]))
+    """The person's Claude Code: the one named in Settings, else the first in the usual places. If that one is too old for the model that is
+    chosen, and another one isn't (often the copy inside the Claude desktop app, which updates itself), then that."""
+    cand, old = [], None
+    named = Path(settings["claude_path"]) if settings.get("claude_path") else None
+    if named:
+        cand.append(named)
     for name in ("claude", "claude.exe"):
         w = shutil.which(name)
         if w:
@@ -79,10 +106,11 @@ def find_claude(settings):
     if studio_system.MAC:   # the copy inside the Claude desktop app
         cand += sorted((home / "Library" / "Application Support" / "Claude" / "claude-code").glob("*/claude.app/Contents/MacOS/claude"), key=_version_key, reverse=True)
     for c in cand:
-        c = _behind_cmd(c) if c and c.is_file() else None
-        if c:
-            return c
-    return None
+        exe = _behind_cmd(c) if c and c.is_file() else None
+        if exe and (c is named or not _model_needs(exe, settings)):
+            return exe
+        old = old or exe
+    return old
 
 
 def _behind_cmd(p):
@@ -128,6 +156,9 @@ def engine_status(settings, fresh=False):
         signed = _claude_signed_in(exe) if exe else False
         version = _claude_version(exe, exe.stat().st_mtime) if exe else None
         about = " (version %d.%d.%d)" % version if version else ""
+        needs = _model_needs(exe, settings) if exe else ""
+        if needs:
+            about += ". " + needs[:-1]
         if version and version < NEEDED:
             about = ", but version %d.%d.%d is too old: update it to %d.%d.%d or newer" % (version + NEEDED)
         missing = "Claude Code was not found on this PC"
@@ -135,7 +166,7 @@ def engine_status(settings, fresh=False):
             missing = "found only an old Claude Code from npm: update it with npm install -g @anthropic-ai/claude-code@latest"
         api_ok, api_note = _api_ready()
         st = {
-            "claude-code": {"available": bool(exe and signed), "old": bool(version and version < NEEDED), "path": str(exe) if exe else "",
+            "claude-code": {"available": bool(exe and signed), "old": bool(version and version < NEEDED), "needs": needs, "path": str(exe) if exe else "",
                             "note": ("ready" if signed else "found, not signed in: sign in once") + about if exe else missing,
                             "signIn": ('"%s" auth login' % exe) if exe and not signed else ""},
             "api": {"available": api_ok, "note": api_note},
@@ -1149,10 +1180,12 @@ def _claude_turn(exe, settings, root, rules, prompt, job, resume=None, tools=(),
     """One headless Claude Code turn in the project folder. Returns (ok, reply, session_id, acted):
     acted says whether Claude got as far as doing anything (a reply or a tool call).
     files=False: no file tools at all (only `tools`), as for a page's web research; brief=False: no designer's brief.
-    It runs on the settings in the owner's user folder only. What is set up in the project can start programs, and a project
+    It isn't started when it is too old for the model. It runs on the settings in the owner's user folder only. What is set up in the project can start programs, and a project
     may come from someone else, so of that only what it puts off limits is kept (_off_limits). Its written rules still load,
     as in any Claude Code: that is what --add-dir with the project's own folder and LOAD_RULES are for (CLAUDE.md with the
     files it names, .claude/CLAUDE.md and .claude/rules). Where its file tools may write: _write_here."""
+    if _model_needs(exe, settings):
+        return False, _model_needs(exe, settings), resume, False
     cmd = [str(exe), "-p", prompt, "--permission-mode", "acceptEdits" if files else "default", "--permission-prompts", "none",
            "--setting-sources", "user", "--settings", _write_here(root, rules if files else ()), "--add-dir", str(root),
            "--output-format", "stream-json", "--verbose"]
@@ -1242,11 +1275,17 @@ def _claude_turn(exe, settings, root, rules, prompt, job, resume=None, tools=(),
         err = "stopped after %d minutes" % ((limit or TURN_LIMIT) // 60)
     elif err is None and code != 0:
         err = " ".join(other)[-400:] or "Claude Code exited with code %s" % code
+    if err and "issue with the selected model" in err:   # its own words go on with an option for the terminal
+        err = "Claude Code can't use %s with your account. Choose another model in the menu under the chat's box. (On an Enterprise plan, an admin has to allow a new one first.)" % model_label(settings.get("model"))
     return (err is None), (reply if err is None else err), sid, acted
 
 
 def _run_claude_code(settings, root, req, job, rules, hooks):
     exe, notes = find_claude(settings), []
+    settings, instead = _with_model(exe, settings)
+    if instead:
+        req["model"], req["model_label"] = model_of(settings, "claude-code")   # the one that answers: named on the files it makes
+        notes.append(instead)
     if any((Path(root) / name).exists() for name in (".mcp.json", ".claude/settings.json", ".claude/settings.local.json", ".claude/skills",
                                                      ".claude/agents", ".claude/commands")):
         notes.append("This project has Claude Code settings of its own (.claude or .mcp.json). They aren't used here, except for their deny and ask rules.")
@@ -1431,7 +1470,7 @@ def complete(settings, prompt):
         raise RuntimeError("window.claude.complete needs the Claude API: pip install anthropic, then ant auth login")
     client = anthropic.Anthropic()
     msg = client.messages.create(
-        model=settings.get("model") or "claude-opus-5-5",
+        model=settings.get("model") or MODEL,
         max_tokens=16000,
         output_config={"effort": "low"},
         messages=[{"role": "user", "content": str(prompt)}],
@@ -1524,7 +1563,7 @@ def _run_api(settings, root, req, job, rules, hooks):
     content.append({"type": "text", "text": text})
     history = _chat_history(root, req)
     params = dict(
-        model=settings.get("model") or "claude-opus-5-5", max_tokens=64000, system=system,
+        model=settings.get("model") or MODEL, max_tokens=64000, system=system,
         messages=history[-20:] + [{"role": "user", "content": content}],
         output_config={"effort": settings.get("effort") or "high", "format": {"type": "json_schema", "schema": API_SCHEMA}},
         cache_control={"type": "ephemeral"},
@@ -1543,6 +1582,8 @@ def _run_api(settings, root, req, job, rules, hooks):
             raise RuntimeError("Claude declined this request.")
         if msg.stop_reason == "max_tokens":
             raise RuntimeError("The answer was cut off (max_tokens). Try a smaller request.")
+        if msg.stop_reason == "schema_enforcement_failed":   # from the 5.6 models on: what has come is no whole answer
+            raise RuntimeError("Claude's answer didn't keep to the form that the studio reads, so nothing was changed. Send the message once more.")
         data = json.loads(next((b.text for b in msg.content if b.type == "text"), "{}"))
         _apply_edits(root, data, req)
         _record_changes(root, req, before_text, before_files, hooks)

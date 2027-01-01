@@ -281,6 +281,50 @@ class Systems(unittest.TestCase):
                 with on(system):
                     self.assertEqual((studio_ai.find_claude({}), studio_engines.find_codex({})), (home / ".local/bin/claude", home / ".local/bin/codex"), system)
 
+    def test_the_claude_code_that_knows_the_model(self):
+        """There can be two: one from a terminal, which nobody has started for a while, and the one inside the desktop app, which updates itself."""
+        home, local = self.tmp / "home", self.tmp / "local"
+        old, new, named = home / ".local" / "bin" / "claude", local / "Claude-Data/x/claude-code/2.1.358/y/claude.exe", self.tmp / "named"
+        for f in (old, new, named):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"")
+        real, versions = Path.is_file, {old: (2, 1, 353), new: (2, 1, 358), named: (2, 1, 330)}
+        with mock.patch.object(Path, "home", lambda: home), mock.patch.object(shutil, "which", lambda name: None), mock.patch.dict(os.environ, LOCALAPPDATA=str(local)), \
+                mock.patch.object(Path, "is_file", lambda p: self.tmp in p.parents and real(p)), mock.patch.object(studio_ai, "_claude_version", lambda exe, changed: versions.get(Path(exe))):
+            for model, exe in (("claude-opus-5-6", new), ("claude-sonnet-5-6", new), ("claude-opus-5-5", old), ("claude-fable-5-2", old), ("", old), ("a-model-of-tomorrow", old)):
+                self.assertEqual(studio_ai.find_claude({"model": model}), exe, model)
+                self.assertEqual(studio_ai._model_needs(exe, {"model": model}), "", model)
+            self.assertEqual(studio_ai.find_claude({"model": "claude-opus-5-6", "claude_path": str(named)}), named, "the one named in Settings is the person's own choice")
+            self.assertIn("and yours is 2.1.330.", studio_ai._model_needs(named, {"model": "claude-opus-5-6"}))
+            new.unlink()
+            self.assertEqual(studio_ai.find_claude({"model": "claude-opus-5-6"}), old, "there is no newer one")
+
+    def test_the_models_have_one_list(self):
+        listed = re.search(r"const MODELS = \[(.*?)\];", (ROOT / "app" / "studio.js").read_text(encoding="utf-8"), re.S)[1]
+        models = re.findall(r"\['([\w-]+)', '([^']+)'\]", listed)
+        self.assertGreater(len(models), 4)
+        self.assertEqual([label for m, label in models], [studio_ai.model_label(m) for m, label in models])
+        self.assertEqual({models[0][0]}, {studio_ai.MODEL, studio.DEFAULT_SETTINGS["model"]}, "the first is where it starts")
+        self.assertLessEqual(set(studio_ai.MODEL_NEEDS), {m for m, label in models})
+
+    def test_an_answer_of_the_api_that_is_no_whole_one(self):   # it was read all the same, and said "Done."
+        root, asked, told = self.tmp / "P", [], []
+        (root / ".studio" / "requests").mkdir(parents=True)
+        (root / ".studio" / "requests" / "r1.md").write_text("Make it blue", encoding="utf-8")
+
+        def stream(**asks):
+            asked.append(asks)
+            answer = types.SimpleNamespace(stop_reason="schema_enforcement_failed", content=[types.SimpleNamespace(type="text", text='{"reply": "Do')])
+            return contextlib.nullcontext(types.SimpleNamespace(get_final_message=lambda: answer))
+        there = types.ModuleType("anthropic")
+        for name in ("BadRequestError", "AuthenticationError", "RateLimitError", "APIConnectionError", "APIStatusError"):
+            setattr(there, name, type(name, (Exception,), {}))
+        there.Anthropic = lambda: types.SimpleNamespace(messages=types.SimpleNamespace(stream=stream), beta=types.SimpleNamespace(messages=types.SimpleNamespace(stream=stream)))
+        with mock.patch.dict(sys.modules, anthropic=there), mock.patch.object(studio_ai, "_finish", lambda root, req, job, ok, said: told.append((ok, said))):
+            studio_ai._run_api({}, root, {"id": "r1", "chat": "c1"}, {"log": []}, [], None)
+        self.assertEqual([(a["model"], a["output_config"]["effort"]) for a in asked], [("claude-opus-5-6", "high")])
+        self.assertEqual(told, [(False, "Claude's answer didn't keep to the form that the studio reads, so nothing was changed. Send the message once more.")])
+
     def test_a_sign_in_gets_a_terminal(self):
         program = self.program("the bin/it's claude", 'echo "$1 $2" > "$(dirname "$0")/said"\n') if not NT else "/opt/it's claude"
         sign_in = lambda: studio_system.in_a_terminal([program, "auth", "login"])

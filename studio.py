@@ -54,7 +54,7 @@ DEFAULT_SETTINGS = {
     "port": 8765,
     "engine": "auto",            # auto | claude-code | api | queue | codex | own-llm (the home page's Settings tab)
     "claude_path": "",           # optional: full path to claude.exe (claude on a Mac and on Linux; so below for codex)
-    "model": "claude-opus-5-5",
+    "model": "claude-opus-5-6",  # (studio_ai.MODEL)
     "effort": "high",
     "rules_files": [],           # extra rule files sent with every AI edit
     "codex_path": "",            # optional: full path to codex.exe (or its npm codex.cmd)
