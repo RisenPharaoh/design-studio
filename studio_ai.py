@@ -86,7 +86,7 @@ def _version_key(p):
 
 def find_claude(settings):
     """The person's Claude Code: the one named in Settings, else the first in the usual places. If that one is too old for the model that is
-    chosen, and another one isn't (often the copy inside the Claude desktop app, which updates itself), then that."""
+    chosen, and another one isn't (often the copy inside the Claude desktop app, which updates itself), then that, if it runs and is signed in."""
     cand, old = [], None
     named = Path(settings["claude_path"]) if settings.get("claude_path") else None
     if named:
@@ -107,9 +107,14 @@ def find_claude(settings):
         cand += sorted((home / "Library" / "Application Support" / "Claude" / "claude-code").glob("*/claude.app/Contents/MacOS/claude"), key=_version_key, reverse=True)
     for c in cand:
         exe = _behind_cmd(c) if c and c.is_file() else None
-        if exe and (c is named or not _model_needs(exe, settings)):
+        if not exe:
+            continue
+        if old is None:
+            if c is named or not _model_needs(exe, settings):
+                return exe
+            old = exe
+        elif (_claude_version(exe, exe.stat().st_mtime) or ()) >= MODEL_NEEDS[settings["model"]][0] and _claude_signed_in(exe, lately=600):
             return exe
-        old = old or exe
     return old
 
 
@@ -123,15 +128,24 @@ def _behind_cmd(p):
     return exe if exe != p and exe.is_file() else None
 
 
-def _claude_signed_in(exe):
+def _claude_signed_in(exe, lately=0):
+    """Whether this Claude Code is signed in. lately: if it was so many seconds ago, that will do."""
+    if lately and time.time() - _signed_in.get(str(exe), 0) < lately:
+        return True
+    _signed_in.pop(str(exe), None)
     try:
         out = subprocess.run([str(exe), "auth", "status"], capture_output=True, text=True, timeout=20,
                              encoding="utf-8", errors="replace",
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         data = json.loads(out[out.find("{"):]) if "{" in out else {}
+        if data.get("loggedIn"):
+            _signed_in[str(exe)] = time.time()
         return bool(data.get("loggedIn"))
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
+
+
+_signed_in = {}   # the program: when it said so last
 
 
 def _api_ready():
@@ -756,7 +770,7 @@ def _finish(root, req, job, ok, result):
 
 def _text_state(root):
     """Every text file of the project (not .studio) with its mtime and content, for undo after Claude works."""
-    state = {}
+    state, closed = {}, 0   # (closed: files that stay refused. There can be many, and each would be waited for)
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != ".studio"]
         for n in filenames:
@@ -767,7 +781,9 @@ def _text_state(root):
                 st = p.stat()
                 if st.st_size > 20 * 1024 * 1024:   # pages with inlined pictures can pass 3 MB
                     continue
-                state[p.relative_to(root).as_posix()] = (st.st_mtime_ns, p.read_bytes())
+                state[p.relative_to(root).as_posix()] = (st.st_mtime_ns, studio_system.patiently(p.read_bytes) if closed < 3 else p.read_bytes())
+            except PermissionError:
+                closed += 1
             except OSError:
                 continue
     return state
@@ -819,10 +835,10 @@ def _record_changes(root, req, before_text, before_files, hooks):
             kept = queued and rel == req.get("path")
             if old is not None:
                 try:
-                    now_bytes = (root / rel).read_bytes()
-                    if now_bytes == old[1]:
-                        continue
+                    now_bytes = studio_system.patiently((root / rel).read_bytes)
                 except OSError:
+                    now_bytes = None   # changed all the same: its earlier version is kept
+                if now_bytes == old[1]:
                     continue
                 if hooks.get("snapshot_content"):
                     try:
@@ -830,7 +846,8 @@ def _record_changes(root, req, before_text, before_files, hooks):
                         kept = True
                     except Exception:  # noqa: BLE001
                         pass
-                _tell_encoding(req, rel, old[1], now_bytes)
+                if now_bytes is not None:
+                    _tell_encoding(req, rel, old[1], now_bytes)
             changed.append({"path": rel, "kind": "changed", "kept": kept})
     gone = sorted(set(before_files) - set(now))
     if gone:
@@ -909,7 +926,7 @@ def _stamp_html(p, rec):
     """A comment near the top of a page saying which engine and model made or changed it; a new line when a different
     one changes it later, so the history stays readable in the file. Never in the visible page or the print."""
     try:
-        text, layout = studio_text.sniff(p.read_bytes())   # the page as it is written, in whatever encoding that is
+        text, layout = studio_text.sniff(studio_system.patiently(p.read_bytes))   # the page as it is written, in whatever encoding that is
     except OSError:
         return
     lines = re.findall(r'<!-- made-by: engine="([^"]*)" model="([^"]*)"[^>]*-->', text)
@@ -1579,7 +1596,11 @@ def _run_api(settings, root, req, job, rules, hooks):
         if msg.stop_reason == "schema_enforcement_failed":   # from the 5.6 models on: what has come is no whole answer
             raise RuntimeError("Claude's answer didn't keep to the form that the studio reads, so nothing was changed. Send the message once more.")
         data = json.loads(next((b.text for b in msg.content if b.type == "text"), "{}"))
-        _apply_edits(root, data, req)
+        try:
+            _apply_edits(root, data, req)
+        except OSError:   # one of several files could not be written, and those before it are: they are listed, and can be undone
+            _record_changes(root, req, before_text, before_files, hooks)
+            raise
         _record_changes(root, req, before_text, before_files, hooks)
         update_chat(root, req["chat"], turns=(get_chat(root, req["chat"]) or {}).get("turns", 0) + 1)
         _finish(root, req, job, True, data.get("reply") or "Done.")
@@ -1618,7 +1639,7 @@ def _apply_edits(root, data, req=None):
         if not p or not p.is_file():
             raise RuntimeError("Edit %d names a file that does not exist: %s" % (i, ed.get("path")))
         if p not in pending:
-            was[p] = p.read_bytes()
+            was[p] = studio_system.patiently(p.read_bytes)
             pending[p] = studio_text.decode(was[p])[0]
         old = studio_text.lf(ed.get("old") or "")
         if not old or pending[p].count(old) != 1:
@@ -1786,7 +1807,7 @@ def _llm_tool(ctx, name, args):
                 return "That is too long for one file.", [], None
             verb = "Replaced" if p.exists() else "Created"
         p.parent.mkdir(parents=True, exist_ok=True)
-        blob, told = studio_text.to_bytes(text, p.read_bytes() if p.is_file() else None, rel)   # a file keeps its own encoding and line ends
+        blob, told = studio_text.to_bytes(text, studio_system.patiently(p.read_bytes) if p.is_file() else None, rel)   # a file keeps its own encoding and line ends
         tmp = p.with_name(p.name + ".studio-tmp")
         tmp.write_bytes(blob)
         _replace(tmp, p)

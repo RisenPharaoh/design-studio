@@ -573,7 +573,7 @@ class T5Engines(unittest.TestCase):
             if len(tries) < 3:
                 raise PermissionError(13, "Permission denied")
             return real(path, *a, **k)
-        with mock.patch.object(Path, "read_text", taken):
+        with mock.patch.object(Path, "read_text", taken), mock.patch.object(studio_research.studio_ai.studio_system, "WINDOWS", True):
             self.assertEqual(studio_research.status(root, rid)["result"], {"n": 1})
 
     def test_codex(self):

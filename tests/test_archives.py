@@ -29,7 +29,7 @@ import studio  # noqa: E402
 
 class Archives(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="studio-zip-")
+        folder = tempfile.TemporaryDirectory(prefix="studio-zip-", ignore_cleanup_errors=True)   # (on Windows somebody else may have a file of it open)
         self.addCleanup(folder.cleanup)
         self.tmp = Path(folder.name).resolve()
         before = dict(studio.SETTINGS)
@@ -238,7 +238,7 @@ class Archives(unittest.TestCase):
 
     def test_one_bad_project_does_not_stop_the_others(self):
         for name, spoil, why in (("Damaged", lambda d: d.replace(b"Second page", b"Sec*nd page"), "Bad CRC-32"), ("Locked", self.lock, "password")):
-            with self.subTest(name), tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+            with self.subTest(name), tempfile.TemporaryDirectory(dir=self.tmp, ignore_cleanup_errors=True) as folder:
                 studio.SETTINGS["_projects_dir"] = folder
                 r = studio.import_zip(str(self.three(name + ".zip", spoil)))
                 self.assertEqual((r["added"], [x["name"] for x in r["failed"]]), (["First", "Third"], ["Second"]))
@@ -1059,7 +1059,7 @@ class Files(unittest.TestCase):
         self.project({"a.html": "x"})
         f = studio.comments_file("Demo")
         studio.save_json(f, [1])
-        with mock.patch.object(studio.time, "sleep"):
+        with mock.patch.object(studio.time, "sleep"), mock.patch.object(studio.studio_system, "WINDOWS", True):
             with mock.patch.object(Path, "read_text", side_effect=[PermissionError, PermissionError, "[2]"]):
                 self.assertEqual(studio.load_json(f, []), [2])
             with mock.patch.object(Path, "read_text", side_effect=PermissionError), self.assertRaises(PermissionError):

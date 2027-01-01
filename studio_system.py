@@ -1,6 +1,7 @@
 """What differs between Windows, a Mac and Linux, in one place: where Edge or Chrome is, how the studio shows a page to the person, how a
 program gets a terminal window of its own, and what the system is called in a message. On Windows each of these does what it always did.
 Standard library only; launch.pyw uses it too."""
+import contextlib
 import os
 import shlex
 import shutil
@@ -126,18 +127,32 @@ def typed_path(text):
 
 def patiently(do):
     """What do() gives, tried again for a second: Windows refuses a file while somebody else is at it for a moment, such as a virus scanner, or
-    another thread that puts a new one in its place."""
+    another thread that puts a new one in its place. (Elsewhere a refusal doesn't pass by itself.)"""
     for i in range(20):
         try:
             return do()
         except PermissionError:
-            if i == 19:
+            if i == 19 or not WINDOWS:
                 raise
             time.sleep(0.05)
 
 
 def replace_file(tmp, dst):
     patiently(lambda: os.replace(tmp, dst))
+
+
+@contextlib.contextmanager
+def for_a_moment(prefix):
+    """A folder to work in, gone afterwards. Windows refuses to delete it while somebody else has a file of it open, such as a virus scanner.
+    That is tried again for a second, and never costs what was made in it: a finished export was an error before."""
+    folder = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield folder
+    finally:
+        try:
+            patiently(lambda: shutil.rmtree(folder))
+        except OSError:
+            pass
 
 
 def own_folder():

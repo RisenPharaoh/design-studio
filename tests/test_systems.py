@@ -46,10 +46,22 @@ NT = os.name == "nt"
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
+def still_patient(do):
+    for i in range(20):
+        try:
+            return do()
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
 @contextlib.contextmanager
 def on(name):
-    """The studio as on another system: what studio_system says, not what the computer is."""
-    with mock.patch.multiple(studio_system, WINDOWS=name == "Windows", MAC=name == "macOS", LINUX=name == "Linux", NAME=name):
+    """The studio as on another system: what studio_system says, not what the computer is. (A real Windows goes on refusing a file while somebody
+    else is at it, and only as Windows does the studio try again.)"""
+    more = {"patiently": still_patient} if NT and name != "Windows" else {}
+    with mock.patch.multiple(studio_system, WINDOWS=name == "Windows", MAC=name == "macOS", LINUX=name == "Linux", NAME=name, **more):
         yield
 
 
@@ -233,6 +245,42 @@ class Systems(unittest.TestCase):
         with on("Windows"), mock.patch.object(os, "replace", side_effect=PermissionError(13, "Access is denied")), self.assertRaises(PermissionError):
             studio_system.replace_file(new, there)   # but not for ever
 
+    def test_a_finished_export_outlives_its_folder(self):   # a virus scanner still had the picture open when the folder it was made in was to go, and the export was an error
+        self.project(**{"index.html": "<!DOCTYPE html><title>Here</title>"})
+        server = studio.StudioServer(("127.0.0.1", 0), studio.Handler)
+        port = studio.SETTINGS["_port"] = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        real, left, folders = shutil.rmtree, [0], []
+
+        def refused(folder, *more, **how):
+            folders.append(Path(folder))
+            if left[0]:
+                left[0] -= 1
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            return real(folder, *more, **how)
+
+        def made(settings, *what, **how):
+            out = next(w for w in what if isinstance(w, Path) and w.parent.is_dir())
+            out.write_bytes(b"what was made")
+            return out
+        with on("Windows"), mock.patch.object(studio_system.time, "sleep"), mock.patch.object(shutil, "rmtree", refused), \
+                mock.patch.multiple(studio_render, print_pdf=made, render=made, element_image=made, page_images=lambda s, port, project, rel, tmp, **how: [(made(s, Path(tmp) / "1.png"), 9, 9)]):
+            for what in ("export/pdf", "export/element", "export/png", "pagepic"):
+                for times in (3, 99):   # for a moment, and for longer than the studio waits
+                    with self.subTest(what, times=times):
+                        left[0] = times
+                        folders.clear()
+                        with urlopen("http://127.0.0.1:%d/api/%s?project=P&path=index.html" % (port, what), timeout=20) as r:
+                            data = r.read()
+                        if what == "export/png":
+                            with studio.zipfile.ZipFile(studio.io.BytesIO(data)) as z:
+                                data = z.read(z.namelist()[0])
+                        self.assertEqual(data, b"what was made")
+                        self.assertEqual(folders[-1].exists(), times > 20)
+                        real(folders[-1], ignore_errors=True)
+
     def test_a_page_that_is_refused_for_a_moment(self):   # the editor showed the refusal in place of the page, and what was selected in it was lost
         self.project(**{"index.html": "<!DOCTYPE html><title>Here</title>", "mark.svg": "<svg/>"})
         server = studio.StudioServer(("127.0.0.1", 0), studio.Handler)
@@ -251,6 +299,35 @@ class Systems(unittest.TestCase):
             with on("Windows"), mock.patch.object(Path, "read_bytes", refused), urlopen("http://127.0.0.1:%d/p/P/%s" % (port, asked), timeout=20) as r:
                 self.assertIn(there, r.read().decode("utf-8"))
             self.assertEqual(len(tries), 4, asked)
+
+    def test_what_an_ai_has_written_when_the_file_is_refused(self):   # right after it was written: the change was not listed, and the page as it had been was nowhere
+        root, read, left = self.project(**{"a.html": "before"}), Path.read_bytes, {}
+
+        def refused(p):
+            if left.get(p.name, 0) > 0:
+                left[p.name] -= 1
+                raise PermissionError(13, "Permission denied")
+            return read(p)
+        with on("Windows"), mock.patch.object(studio_system.time, "sleep"), mock.patch.object(Path, "read_bytes", refused):
+            for times in (3, 999):   # for a moment, and for longer than the studio waits
+                (root / "a.html").write_text("before", encoding="utf-8")
+                os.utime(root / "a.html", (1, 1))
+                left.clear()
+                texts, files, kept = studio_ai._text_state(root), studio_ai._files_now(root), []
+                (root / "a.html").write_text("after", encoding="utf-8")
+                left["a.html"], req = times, {"id": "r1", "created": time.time(), "instruction": "Change it", "engine": "claude-code", "path": "a.html"}
+                studio_ai._record_changes(root, req, texts, files, {"snapshot_content": lambda rel, old, label: kept.append((rel, old))})
+                self.assertEqual((req["changed"], kept), ([{"path": "a.html", "kind": "changed", "kept": True}], [("a.html", b"before")]), times)
+            left.clear()
+            (root / "a.html").write_text("before", encoding="utf-8")
+            left["a.html"] = 3   # and with the Claude API, whose edits the studio makes itself
+            studio_ai._apply_edits(root, {"edits": [{"path": "a.html", "old": "before", "new": "after"}]})
+            self.assertEqual((root / "a.html").read_text(encoding="utf-8"), "after")
+            for n in range(6):   # many that stay refused are not waited for one by one
+                (root / ("closed%d.css" % n)).write_text("x", encoding="utf-8")
+                left["closed%d.css" % n] = 999
+            self.assertEqual(list(studio_ai._text_state(root)), ["a.html"])
+            self.assertEqual(sum(999 - left["closed%d.css" % n] for n in range(6)), 3 * 20 + 3)
 
     def test_a_message_is_done_when_its_answer_can_be_read(self):   # who saw that it was done asked for the answer, and got an empty one
         root, job, seen, save = self.tmp / "P", {"state": "running", "log": []}, [], studio_ai._save_request
@@ -341,16 +418,31 @@ class Systems(unittest.TestCase):
         for f in (old, new, named):
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(b"")
-        real, versions = Path.is_file, {old: (2, 1, 353), new: (2, 1, 358), named: (2, 1, 330)}
+        real, versions, signed = Path.is_file, {old: (2, 1, 353), new: (2, 1, 358), named: (2, 1, 330)}, {new}
         with mock.patch.object(Path, "home", lambda: home), mock.patch.object(shutil, "which", lambda name: None), mock.patch.dict(os.environ, LOCALAPPDATA=str(local)), \
+                mock.patch.object(studio_ai, "_claude_signed_in", lambda exe, lately=0: Path(exe) in signed), \
                 mock.patch.object(Path, "is_file", lambda p: self.tmp in p.parents and real(p)), mock.patch.object(studio_ai, "_claude_version", lambda exe, changed: versions.get(Path(exe))):
             for model, exe in (("claude-opus-5-6", new), ("claude-sonnet-5-6", new), ("claude-opus-5-5", old), ("claude-fable-5-2", old), ("", old), ("a-model-of-tomorrow", old)):
                 self.assertEqual(studio_ai.find_claude({"model": model}), exe, model)
                 self.assertEqual(studio_ai._model_needs(exe, {"model": model}), "", model)
             self.assertEqual(studio_ai.find_claude({"model": "claude-opus-5-6", "claude_path": str(named)}), named, "the one named in Settings is the person's own choice")
             self.assertIn("and yours is 2.1.330.", studio_ai._model_needs(named, {"model": "claude-opus-5-6"}))
+            signed.clear()
+            self.assertEqual(studio_ai.find_claude({"model": "claude-opus-5-6"}), old, "the newer one isn't signed in")
+            signed.add(new)
+            versions[new] = None
+            self.assertEqual(studio_ai.find_claude({"model": "claude-opus-5-6"}), old, "the newer one doesn't run: half a file")
             new.unlink()
             self.assertEqual(studio_ai.find_claude({"model": "claude-opus-5-6"}), old, "there is no newer one")
+
+    def test_a_sign_in_is_not_asked_about_with_every_message(self):
+        asked, says = [], ['{"loggedIn": true}']
+        with mock.patch.object(studio_ai.subprocess, "run", lambda args, **k: (asked.append(args), types.SimpleNamespace(stdout=says[0]))[1]), mock.patch.dict(studio_ai._signed_in, clear=True):
+            self.assertEqual([studio_ai._claude_signed_in("claude", lately=600) for _ in range(3)], [True] * 3)
+            self.assertEqual(len(asked), 1)
+            says[0] = '{"loggedIn": false}'
+            self.assertFalse(studio_ai._claude_signed_in("claude"), "the Settings page asks anew")
+            self.assertFalse(studio_ai._claude_signed_in("claude", lately=600), "and from then on it counts")
 
     def test_the_models_have_one_list(self):
         listed = re.search(r"const MODELS = \[(.*?)\];", (ROOT / "app" / "studio.js").read_text(encoding="utf-8"), re.S)[1]
@@ -360,19 +452,40 @@ class Systems(unittest.TestCase):
         self.assertEqual({models[0][0]}, {studio_ai.MODEL, studio.DEFAULT_SETTINGS["model"]}, "the first is where it starts")
         self.assertLessEqual(set(studio_ai.MODEL_NEEDS), {m for m, label in models})
 
-    def test_an_answer_of_the_api_that_is_no_whole_one(self):   # it was read all the same, and said "Done."
-        root, asked, told = self.tmp / "P", [], []
-        (root / ".studio" / "requests").mkdir(parents=True)
-        (root / ".studio" / "requests" / "r1.md").write_text("Make it blue", encoding="utf-8")
-
+    @staticmethod
+    def api(stop, text, asked):
+        """A stand-in for the anthropic package, with one answer for everything."""
         def stream(**asks):
             asked.append(asks)
-            answer = types.SimpleNamespace(stop_reason="schema_enforcement_failed", content=[types.SimpleNamespace(type="text", text='{"reply": "Do')])
+            answer = types.SimpleNamespace(stop_reason=stop, content=[types.SimpleNamespace(type="text", text=text)])
             return contextlib.nullcontext(types.SimpleNamespace(get_final_message=lambda: answer))
         there = types.ModuleType("anthropic")
         for name in ("BadRequestError", "AuthenticationError", "RateLimitError", "APIConnectionError", "APIStatusError"):
             setattr(there, name, type(name, (Exception,), {}))
         there.Anthropic = lambda: types.SimpleNamespace(messages=types.SimpleNamespace(stream=stream), beta=types.SimpleNamespace(messages=types.SimpleNamespace(stream=stream)))
+        return there
+
+    def test_an_answer_of_the_api_that_could_be_written_only_in_part(self):   # one page was changed, and how it had been was nowhere
+        root, told, kept, real = self.project(**{"a.html": "one", "b.css": "two", ".studio/requests/r1.md": "Change both"}), [], [], os.replace
+        os.utime(root / "a.html", (1, 1))
+        answer = json.dumps({"reply": "Done.", "edits": [{"path": "a.html", "old": "one", "new": "1"}, {"path": "b.css", "old": "two", "new": "2"}]})
+        req = {"id": "r1", "chat": "c1", "created": time.time(), "instruction": "Change both", "engine": "api"}
+
+        def closed(src, dst):
+            if Path(dst).name == "b.css":
+                raise PermissionError(13, "Access is denied")
+            return real(src, dst)
+        with mock.patch.dict(sys.modules, anthropic=self.api("end_turn", answer, [])), mock.patch.object(studio_system.time, "sleep"), mock.patch.object(os, "replace", closed), \
+                mock.patch.object(studio_ai, "_finish", lambda root, req, job, ok, said: told.append((ok, said))):
+            studio_ai._run_api({}, root, req, {"log": []}, [], {"snapshot_content": lambda rel, old, label: kept.append((rel, old))})
+        self.assertEqual((told[0][0], kept, [c["path"] for c in req["changed"]]), (False, [("a.html", b"one")], ["a.html"]), told)
+        self.assertEqual((root / "b.css").read_text(encoding="utf-8"), "two")
+
+    def test_an_answer_of_the_api_that_is_no_whole_one(self):   # it was read all the same, and said "Done."
+        root, asked, told = self.tmp / "P", [], []
+        (root / ".studio" / "requests").mkdir(parents=True)
+        (root / ".studio" / "requests" / "r1.md").write_text("Make it blue", encoding="utf-8")
+        there = self.api("schema_enforcement_failed", '{"reply": "Do', asked)
         with mock.patch.dict(sys.modules, anthropic=there), mock.patch.object(studio_ai, "_finish", lambda root, req, job, ok, said: told.append((ok, said))):
             studio_ai._run_api({}, root, {"id": "r1", "chat": "c1"}, {"log": []}, [], None)
         self.assertEqual([(a["model"], a["output_config"]["effort"]) for a in asked], [("claude-opus-5-6", "high")])
@@ -588,6 +701,10 @@ class Systems(unittest.TestCase):
         self.assertEqual(studio.rename("P", "menu.html", "now.html"), {"path": "now.html"})
         self.assertEqual(studio.rename("P", "now.html", "old/now.html"), {"path": "old/now.html"})
         self.assertEqual((root / "old" / "now.html").read_text(encoding="utf-8"), "spring", "it leads there from another folder too")
+        if (root / "OLD").exists():   # a disk that takes both names for one, like most Macs'
+            self.assertEqual(studio.rename("P", "old/now.html", "old/Now.html"), {"path": "old/Now.html"})
+            self.assertEqual(os.listdir(root / "old"), ["Now.html"])
+            studio.rename("P", "old/Now.html", "old/now.html")
         for old, new in (("old/now.html", "versions/spring.html"), ("versions/spring.html", "old/now.html")):   # onto each other
             with self.assertRaisesRegex(studio.StudioError, "already exists"):
                 studio.rename("P", old, new)
@@ -605,7 +722,9 @@ class Systems(unittest.TestCase):
         _winapi.CreateJunction(str(root / "versions"), str(root / "now"))
         self.assertEqual(studio.rename("P", "now", "today"), {"path": "today"})
         self.assertEqual((root / "today" / "spring.html").read_text(encoding="utf-8"), "spring")
-        studio.delete("P", "today")
+        self.assertEqual(studio.rename("P", "today", "Today"), {"path": "Today"})
+        self.assertEqual(sorted(n for n in os.listdir(root) if n != ".studio"), ["Today", "versions"])
+        studio.delete("P", "Today")
         self.assertFalse((root / "today").exists())
         self.assertEqual((root / "versions" / "spring.html").read_text(encoding="utf-8"), "spring")
 
@@ -622,6 +741,78 @@ class Systems(unittest.TestCase):
         self.assertEqual(Path(os.readlink(copy / "out.svg")).name, "out.svg")
         self.assertEqual(studio.duplicate("P", "photos"), {"path": "photos-v2"})
         self.assertEqual(os.readlink(root / "photos-v2" / "now.svg"), "2025.svg")
+        (root / "logo.svg").write_text("logo", encoding="utf-8")   # and a link that leads out of a copied folder still leads there
+        self.link(root / "photos" / "logo.svg", "../logo.svg")
+        self.link(root / "current", "photos")
+        for made in (studio.duplicate("P", "photos", "one/two/photos"), studio.duplicate("P", "current")):
+            self.assertTrue(os.path.samefile(root / made["path"] / "logo.svg", root / "logo.svg"), made)
+        self.assertFalse((root / "current-v2").is_symlink())
+
+    @unittest.skipIf(NT, "a folder on Windows isn't write-protected like this")
+    def test_a_copy_of_what_is_write_protected(self):   # it failed, and half of it stayed
+        root = self.project(**{"index.html": "one", "kept/2025.svg": "2025"})
+        self.link(root / "kept" / "now.svg", root / "kept" / "2025.svg")
+        self.addCleanup(lambda: [os.chmod(p, 0o755) for p in [*self.tmp.glob("projects/*"), *self.tmp.glob("projects/*/kept")]])
+        for p in (root / "kept", root):
+            os.chmod(p, 0o555)
+        studio.duplicate_project("P", "Q")
+        copy = root.with_name("Q")
+        self.assertEqual(os.readlink(copy / "kept" / "now.svg"), "2025.svg")
+        self.assertEqual(stat.S_IMODE((copy / "kept").stat().st_mode), 0o555, "what was kept from changes still is")
+        self.assertEqual(json.loads((copy / ".studio" / "project.json").read_text(encoding="utf-8"))["title"], "Q")
+        with mock.patch.object(studio, "save_json", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            studio.duplicate_project("P", "R")
+        self.assertFalse(root.with_name("R").exists())
+
+    def test_a_page_and_its_versions_go_together(self):   # another program had one of them open: the page had its new name, and its versions, comments and review didn't
+        root, real, left = self.project(**{"a.html": "one"}), os.replace, [0]
+        studio.snapshot("P", "a.html", "One")
+
+        def held(src, dst):
+            if left[0] and "history" in Path(src).parts:
+                left[0] -= 1
+                raise PermissionError(13, "Access is denied")
+            return real(src, dst)
+        there = lambda: {f: len(studio.history_index("P", f)) for f in ("a.html", "b.html", "c.html") if (root / f).exists() or studio.history_index("P", f)}
+        with on("Windows"), mock.patch.object(studio_system.time, "sleep"), mock.patch.object(os, "replace", held):
+            left[0] = 3   # for a moment
+            studio.rename("P", "a.html", "b.html")
+            self.assertEqual(there(), {"b.html": 1})
+            for do in (lambda: studio.rename("P", "b.html", "c.html"), lambda: studio.delete("P", "b.html")):   # and for longer than the studio waits: all stays as it was
+                left[0] = 20
+                with self.assertRaises(PermissionError):
+                    do()
+                self.assertEqual(there(), {"b.html": 1})
+            left[0] = 3
+            studio.delete("P", "b.html")
+            self.assertEqual(there(), {})
+
+    def test_earlier_versions_and_the_key_are_asked_for_again(self):
+        root, read, text, left = self.project(**{"a.html": "one"}), Path.read_bytes, Path.read_text, {}
+        vid = studio.snapshot("P", "a.html", "One")
+        (root / "a.html").write_text("two", encoding="utf-8")
+
+        def refused(real):
+            def get(p, *a, **k):
+                if left.get(p.suffix, 0) > 0:
+                    left[p.suffix] -= 1
+                    raise PermissionError(13, "Permission denied")
+                return real(p, *a, **k)
+            return get
+        keys = self.tmp / "studio-secrets.json"
+        keys.write_text('{"own_llm_key": {"plain": ""}}', encoding="utf-8")
+        with on("Windows"), mock.patch.object(studio_system.time, "sleep"), mock.patch.object(Path, "read_bytes", refused(read)), mock.patch.object(Path, "read_text", refused(text)), \
+                mock.patch.object(studio_engines, "SECRETS_FILE", keys):
+            left[".snap"] = 3
+            self.assertEqual(studio.version_bytes("P", "a.html", vid), b"one")
+            left.update({".snap": 3, ".html": 3})
+            studio.restore("P", "a.html", vid)
+            self.assertEqual(read(root / "a.html"), b"one")
+            left[".snap"] = 3
+            studio.undo("P", "a.html")
+            self.assertEqual(read(root / "a.html"), b"two")
+            left[".json"] = 3
+            self.assertEqual(list(studio_engines._load_secrets()), ["own_llm_key"])
 
     def test_what_a_design_system_links_to_in_itself_comes_along(self):
         self.project("Kit", **{"_ds_manifest.json": "{}", "brand/logo.svg": "logo", "brand/wash/blue.svg": "blue", "components/stage-v2.js": "stage"})

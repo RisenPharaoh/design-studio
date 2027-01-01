@@ -95,7 +95,7 @@ def _open(entry):
 
 def _load_secrets():
     try:
-        data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(studio_system.patiently(lambda: SECRETS_FILE.read_text(encoding="utf-8")))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}

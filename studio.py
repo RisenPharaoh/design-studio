@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import socketserver
+import stat
 import sys
 import threading
 import time
@@ -503,7 +504,7 @@ def version_bytes(project, rel, vid):
     f = history_dir(project, rel) / (vid + ".snap")
     if not f.exists() or not within(project_root(project), f):
         raise StudioError("version not found", 404)
-    return f.read_bytes()
+    return studio_system.patiently(f.read_bytes)
 
 
 def version_text(project, rel, vid):
@@ -515,7 +516,7 @@ def restore(project, rel, vid):
     data = version_bytes(project, rel, vid)   # the version exactly as kept, whatever it is in
     p = file_path(project, rel, must_exist=False)
     with _lock:
-        if p.is_file() and p.read_bytes() == data:
+        if p.is_file() and studio_system.patiently(p.read_bytes) == data:
             return {"mtime": str(mtime_of(p)), "unchanged": True}
         was = next((v.get("label") for v in history_index(project, rel) if v.get("id") == vid), "") or ""
         was = re.sub(r"^(Before[^:]*|Redo): *", "", was)[:60]   # what the person sees in History, not the version's number
@@ -541,7 +542,7 @@ def _take_version(project, rel, wanted_kind, new_kind, new_label):
         snap = history_dir(project, rel) / (last["id"] + ".snap")
         if not snap.is_file():
             raise StudioError("version not found", 404)
-        data = snap.read_bytes()   # the version exactly as kept: its line ends and bytes, not a re-encoding
+        data = studio_system.patiently(snap.read_bytes)   # the version exactly as kept: its line ends and bytes, not a re-encoding
         snapshot(project, rel, new_label, kind=new_kind)
         tmp = p.with_name(p.name + "." + uuid.uuid4().hex[:6] + ".studio-tmp")
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -589,16 +590,26 @@ def _copy_folder(src, dst, leave=()):
         whole, copy = Path(os.path.realpath(src)), Path(os.path.realpath(dst))
         for f in [f for f in dst.rglob("*") if f.is_symlink()]:
             to, now = (Path(os.path.realpath(x)) for x in (src / f.relative_to(dst), f))
-            if whole in (to, *to.parents) and copy not in (now, *now.parents):   # one with a full path would lead from the copy into the original
-                own = dst / to.relative_to(whole)
-                f.unlink()
-                f.symlink_to(os.path.relpath(own, f.parent), target_is_directory=own.is_dir())
+            to = copy / to.relative_to(whole) if whole in (to, *to.parents) else to
+            if now != to:   # one with a full path led from the copy into the original, and one that leads out of a folder can start somewhere else now
+                _relink(f, to)
     except (OSError, shutil.Error) as e:
         _clear(dst)
         what, why = src.name, e.strerror or e
         if isinstance(e, shutil.Error) and isinstance(e.args[0], list):   # what it could not copy: from, to, why
             what, why = Path(e.args[0][0][0]).relative_to(src.parent).as_posix(), e.args[0][0][2]
         raise StudioError("%s could not be copied, so there is no copy: %s" % (what, why))
+
+
+def _relink(f, to):
+    """Let a link lead somewhere else. The folder it is in can be write-protected, like the one it was copied from."""
+    mode = stat.S_IMODE(f.parent.stat().st_mode)
+    os.chmod(f.parent, mode | 0o700)
+    try:
+        f.unlink()
+        f.symlink_to(os.path.relpath(to, os.path.realpath(f.parent)), target_is_directory=to.is_dir())
+    finally:
+        os.chmod(f.parent, mode)
 
 
 def _clear(folder):
@@ -638,7 +649,7 @@ def duplicate(project, rel, new_rel=None):
         _copy_folder(src, dst)
     else:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        studio_system.patiently(lambda: shutil.copy2(src, dst))
     _move_sections(project, rel_of(project, src), rel_of(project, dst), copy=True)   # the copy sits beside its original
     return {"path": rel_of(project, dst)}
 
@@ -650,15 +661,13 @@ def rename(project, rel, new_rel):
     if not (new_rel or "").strip("/\\ ") or in_studio_dir(new_rel):
         raise StudioError("Give it a new name.")
     link, root = is_link(src), project_root(project).resolve()
-    dst = safe_path(project, new_rel, must_exist=False)
-    # Windows reports an existing file's own spelling, so compare with the name as typed.
     new_name = Path(new_rel.replace("\\", "/").rstrip("/")).name
-    folder = safe_path(project, new_rel.replace("\\", "/").strip("/").rpartition("/")[0], must_exist=False)
-    one, other = (unicodedata.normalize("NFC", n).casefold() for n in (src.name, new_name))   # (a link that leads to the file is the same file, too)
-    case_only = not link and folder == src.parent and src.name != new_name and one == other and dst.exists() and os.path.samefile(src, dst)
-    if case_only:
-        dst = dst.with_name(new_name)
-    elif dst.exists():
+    there = safe_path(project, new_rel.replace("\\", "/").strip("/").rpartition("/")[0], must_exist=False) / new_name
+    # A disk that takes both names for one, as on Windows and on most Macs, says that the new one is there already. (A link that leads to the file is not the file)
+    one, other = (unicodedata.normalize("NFC", n).casefold() for n in (src.name, new_name))
+    case_only = there.parent == src.parent and src.name != new_name and one == other and os.path.lexists(there) and os.path.samestat(os.lstat(src), os.lstat(there))
+    dst = there if case_only else safe_path(project, new_rel, must_exist=False)
+    if not case_only and dst.exists():
         raise StudioError("A file with that name already exists.")
     dst.parent.mkdir(parents=True, exist_ok=True)
     old_h = None if link else history_dir(project, rel)   # what a link leads to keeps its own
@@ -668,19 +677,22 @@ def rename(project, rel, new_rel):
         src.unlink()
     elif case_only:   # Windows sees "Menu.html" and "menu.html" as one file: go through a temporary name
         tmp = src.with_name(src.name + ".rename-" + uuid.uuid4().hex[:6])
-        os.replace(src, tmp)
-        os.replace(tmp, dst)
+        replace_file(src, tmp)
+        _or_back(lambda: replace_file(tmp, dst), tmp, src)
     else:
-        os.replace(src, dst)
+        replace_file(src, dst)
     new_norm = dst.relative_to(root).as_posix()
-    if old_h and old_h.exists() and not case_only:
+
+    def versions_too():
         new_h = history_dir(project, new_rel)
         if new_h.exists():   # left by a file once at the new name: set it aside, so this file keeps its own
             aside = studio_path(project, "trash", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4], ".history", *new_norm.split("/"))
             aside.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(new_h, aside)
+            replace_file(new_h, aside)
         new_h.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(old_h, new_h)
+        replace_file(old_h, new_h)
+    if old_h and old_h.exists() and not case_only:
+        _or_back(versions_too, dst, src)
     _move_sections(project, old_norm, new_norm)   # its section on the project page goes with it
     _move_page_notes(project, old_norm, new_norm)   # and its comments and review status
     try:
@@ -690,6 +702,15 @@ def rename(project, rel, new_rel):
     except Exception:  # noqa: BLE001
         pass
     return {"path": new_norm}
+
+
+def _or_back(do, now, was):
+    """A file and its versions go together: if the second step fails (another program has one of them open), the first is taken back."""
+    try:
+        do()
+    except OSError:
+        replace_file(now, was)
+        raise
 
 
 def delete(project, rel):
@@ -704,12 +725,12 @@ def delete(project, rel):
     dst = trash / srel
     dst.parent.mkdir(parents=True, exist_ok=True)
     hist = None if is_link(src) else history_dir(project, rel)   # what a link leads to is still there, and keeps its own
-    os.replace(src, dst)
+    replace_file(src, dst)
     # Its history goes with it (trash/<when>/.history/...), so a new file given the same name starts afresh.
     if hist and hist.exists():
         keep = trash / ".history" / srel
         keep.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(hist, keep)
+        _or_back(lambda: replace_file(hist, keep), dst, src)
     _move_sections(project, srel)
     return {"trashed": dst.relative_to(project_root(project)).as_posix()}
 
@@ -1220,12 +1241,11 @@ def export_pptx(project, rel, editable=False, fonts="brand"):
     """Every page of the document as a slide in a PowerPoint file; a deck's speaker notes go in the notes.
     Pictures: each slide one exact picture. Editable: each slide's text as PowerPoint text boxes and its plain images
     as pictures, over a picture of the rest (fonts "web" swaps the brand fonts for Arial and Georgia first)."""
-    import tempfile
     import studio_pptx
     import studio_render
     page = file_path(project, rel)
     notes = deck_notes(read_text(page))
-    with tempfile.TemporaryDirectory(prefix="ds-pptx-") as tmp:
+    with studio_system.for_a_moment("ds-pptx-") as tmp:
         overlays = None
         if editable:
             caps = studio_render.pptx_capture(SETTINGS, SETTINGS["_port"], project, rel, tmp, fonts=fonts)
@@ -1253,7 +1273,6 @@ def export_handoff(project, rel):
     project's assets as they are, a picture of each page, and HANDOFF.md, which tells Claude Code (or a developer)
     what the design is, its pages and sizes, its colour tokens and fonts, the components it uses and its notes."""
     import io
-    import tempfile
     import zipfile
     import studio_kinds
     import studio_render
@@ -1262,7 +1281,7 @@ def export_handoff(project, rel):
     text = read_text(page)
     stem = Path(rel).name.replace(".dc.html", "").replace(".html", "")
     buf = io.BytesIO()
-    with tempfile.TemporaryDirectory(prefix="ds-handoff-") as tmp:
+    with studio_system.for_a_moment("ds-handoff-") as tmp:
         info = studio_render.measure(SETTINGS, SETTINGS["_port"], project, rel) or {}
         shots = studio_render.page_images(SETTINGS, SETTINGS["_port"], project, rel, tmp, scale=1.0)
         tokens, fonts = [], set()
@@ -1316,13 +1335,12 @@ def export_png(project, rel, scale=1.0):
     """Every page (slide, screen, social post…) as a PNG, zipped: scale 1 is exact pixels (for posting),
     2 or 3 is sharper for print and retina screens."""
     import io
-    import tempfile
     import zipfile
     import studio_render
     file_path(project, rel)
     stem = Path(rel).name.replace(".dc.html", "").replace(".html", "")
     buf = io.BytesIO()
-    with tempfile.TemporaryDirectory(prefix="ds-png-") as tmp:
+    with studio_system.for_a_moment("ds-png-") as tmp:
         pages = studio_render.page_images(SETTINGS, SETTINGS["_port"], project, rel, tmp, scale=scale)
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for i, (png, w, h) in enumerate(pages, 1):
@@ -1453,7 +1471,12 @@ def duplicate_project(project, name):
     # The copy keeps how its pages are organized (group, sections, design system); history, chats and comments start afresh.
     meta = {k: v for k, v in project_meta(project).items() if k in ("group", "sections", "designSystem")}
     meta.update(title=name, created=time.time())
-    save_json(dest / STUDIO_DIR / "project.json", meta)
+    try:
+        os.chmod(dest, stat.S_IMODE(dest.stat().st_mode) | 0o700)   # the copy of a write-protected one is there to be worked on
+        save_json(dest / STUDIO_DIR / "project.json", meta)
+    except OSError:
+        _clear(dest)
+        raise
     return {"project": name}
 
 
@@ -1463,7 +1486,7 @@ def rename_project(project, name):
     dest = projects_dir() / name
     if dest.exists():
         raise StudioError("A project with that name already exists.")
-    os.replace(src, dest)
+    replace_file(src, dest)
     meta = dest / STUDIO_DIR / "project.json"
     data = load_json(meta, {})
     data["title"] = name
@@ -1489,7 +1512,7 @@ def delete_project(project):
     while dest.exists():
         dest = trash / (time.strftime("%Y%m%d-%H%M%S") + " " + src.name + " (%d)" % n)
         n += 1
-    os.replace(src, dest)
+    replace_file(src, dest)
     return {"trashed": str(dest)}
 
 
@@ -2024,7 +2047,6 @@ SAMPLE_FIRST = "Fair poster.html"   # unpacked last: a project's newest page is 
 def import_sample():
     """The first screen's "Try it with a sample": the made-up projects of examples/sample, brought in like any ZIP. They lie there
     without what the program has already: the studio's components, and the copy of its design system that a project carries."""
-    import tempfile
     import studio_kinds
     if not SAMPLES.is_dir():
         raise StudioError("This copy of the studio has no sample projects.")
@@ -2038,7 +2060,7 @@ def import_sample():
                 parts.update({"%s/project/_ds/%s/%s" % (n, _slug(name), rel): data for n in names if n != name})
             if f.suffix == ".html":
                 parts.update({"%s/project/%s" % (name, c.name): c.read_bytes() for c in studio_kinds.COMPONENTS.glob("*.js") if c.name.encode() in data})
-    with tempfile.TemporaryDirectory(prefix="ds-sample-") as tmp:
+    with studio_system.for_a_moment("ds-sample-") as tmp:
         zp = Path(tmp) / "Sample.zip"
         with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
             for name, data in parts.items():
@@ -2688,17 +2710,15 @@ class Handler(BaseHTTPRequestHandler):
             name = Path(rel).name.replace(".dc.html", "").replace(".html", "") + (" (editable)" if editable else "") + ".pptx"
             return self.send_bytes(data, "application/vnd.openxmlformats-officedocument.presentationml.presentation", filename=name)
         if api == "export/pdf":
-            import tempfile
             import studio_render
             rel = q.get("path")
             size = studio_render.preview_size(read_text(file_path(q.get("project"), rel)))
-            with tempfile.TemporaryDirectory(prefix="ds-pdf-") as tmp:
+            with studio_system.for_a_moment("ds-pdf-") as tmp:
                 out = studio_render.print_pdf(SETTINGS, SETTINGS["_port"], q.get("project"), rel, Path(tmp) / "page.pdf", size=size)
                 data = out.read_bytes()
             return self.send_bytes(data, "application/pdf", filename=Path(rel).name.replace(".dc.html", "").replace(".html", "") + ".pdf")
         if api == "pagepic":
             # the page as the canvas shows it (same width and height; a deck's slide, an animation's moment), for Markup
-            import tempfile
             import studio_render
             rel = q.get("path")
             file_path(q.get("project"), rel)
@@ -2708,16 +2728,15 @@ class Handler(BaseHTTPRequestHandler):
                     extra += "&%s=%s" % (k, quote(q[k]))
             w = max(100, min(4000, int(float(q.get("w", 1200)))))
             h = max(100, min(8000, int(float(q.get("h", 1600)))))
-            with tempfile.TemporaryDirectory(prefix="ds-pic-") as tmp:
+            with studio_system.for_a_moment("ds-pic-") as tmp:
                 out = studio_render.render(SETTINGS, studio_render.page_url(SETTINGS["_port"], q.get("project"), rel, extra=extra), Path(tmp) / "p.png", w, h)
                 data = out.read_bytes()
             return self.send_bytes(data, "image/png")
         if api == "export/element":
-            import tempfile
             import studio_render
             rel = q.get("path")
             file_path(q.get("project"), rel)
-            with tempfile.TemporaryDirectory(prefix="ds-el-") as tmp:
+            with studio_system.for_a_moment("ds-el-") as tmp:
                 out = studio_render.element_image(SETTINGS, SETTINGS["_port"], q.get("project"), rel, q.get("css", "body"),
                                                   q.get("w", 800), q.get("h", 600), Path(tmp) / "el.png", own=q.get("own", ""), window=q.get("window", 0))
                 data = out.read_bytes()

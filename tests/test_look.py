@@ -827,6 +827,12 @@ class Behaviour(unittest.TestCase):
         call("POST", "/api/comments/change", {"project": name, "put": [{"id": t, "file": PAGE, "text": t, "resolved": False, "created": time.time(), "tag": "h1", "elText": "", "replies": r} for t, r in comments]})
         return name
 
+    def assertThere(self, project, want, why=None):   # what is pressed in the editor is saved a moment later, and a busy computer takes its time
+        end = time.time() + 15
+        while time.time() < end and self.there(project) != want:
+            time.sleep(0.2)
+        self.assertEqual(self.there(project), want, why)
+
     def there(self, project):
         return {c["id"]: (c["resolved"], [r["text"] for r in c.get("replies") or []]) for c in call("GET", "/api/comments?project=" + quote(project))["comments"]}
 
@@ -841,7 +847,7 @@ class Behaviour(unittest.TestCase):
         self.card(b, project, "Bigger")
         b.js("(() => { const x = [...document.querySelectorAll('#cm-Bigger button')].find(x => x.textContent === 'Resolve'); x.click(); x.click(); })()")
         time.sleep(1.5)
-        self.assertEqual(self.there(project), {"Bigger": (False, [])})
+        self.assertThere(project, {"Bigger": (False, [])})
 
     def test_two_windows_keep_each_others_replies(self):
         project = self.commented(("Bigger", []))
@@ -854,7 +860,7 @@ class Behaviour(unittest.TestCase):
                 time.sleep(1)
         finally:
             other.close()
-        self.assertEqual(self.there(project), {"Bigger": (False, ["How much?", "Twice"])})
+        self.assertThere(project, {"Bigger": (False, ["How much?", "Twice"])})
 
     def test_the_editor_says_what_to_do_when_the_studio_is_older(self):
         """The files of an update can be there while the studio from before it still runs, and serves them. It does not know every address the
@@ -929,7 +935,7 @@ class Behaviour(unittest.TestCase):
         b.wait(button, "the button")
         b.js(button + ".click()")
         time.sleep(1.5)
-        self.assertEqual(self.there(project), {"Bigger": (True, []), "Blue": (True, ["the light one"]), "later": (False, [])}, "one with the same words that was made after the message stays open")
+        self.assertThere(project, {"Bigger": (True, []), "Blue": (True, ["the light one"]), "later": (False, [])}, "one with the same words that was made after the message stays open")
 
     def test_an_export_is_saved_and_one_that_fails_leaves_the_editor_as_it_is(self):
         """The window itself went to the file's address. When there was no file but an error, that took the editor's place, and what was typed
@@ -941,10 +947,16 @@ class Behaviour(unittest.TestCase):
         b.js("document.querySelector('#askText').value = 'not sent yet'")
         press = "document.querySelector('#exportMenu [data-export=%s]').click()"
         b.js(press % "standalone")
+
+        def saved():
+            try:
+                return [(f.suffix, f.stat().st_size > 0) for f in files.iterdir()]
+            except FileNotFoundError:   # the browser has just put it in its place
+                return []
         end = time.time() + 60
-        while time.time() < end and not any(f.suffix == ".html" for f in files.iterdir()):
+        while time.time() < end and saved() != [(".html", True)]:   # (the browser makes an empty one first, and has the half of it beside it)
             time.sleep(0.1)
-        self.assertEqual([f.suffix for f in files.iterdir()], [".html"], "the file is saved")
+        self.assertEqual(saved(), [(".html", True)], "the file is saved")
         (S["tmp"] / "projects" / project / PAGE).unlink()
         b.js(press % "standalone")
         b.wait("/not found/.test(document.querySelector('#toasts').textContent)", "the reason")
