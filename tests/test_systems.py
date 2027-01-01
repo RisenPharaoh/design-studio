@@ -416,6 +416,21 @@ class Systems(unittest.TestCase):
         self.assertEqual(studio.rename("Poster", "index.html", "start.html"), {"path": "start.html"})
         self.assertIn(b"data:image/svg+xml", studio.export_standalone("Poster", "start.html").encode("utf-8"))
 
+    def test_two_folders_that_differ_in_a_capital_letter(self):   # there are disks for a Mac that take them for two, too
+        self.sandbox()
+        projects = studio.projects_dir()
+        for name in ("Demo", "demo"):
+            (projects / name).mkdir(exist_ok=True)
+        two = not (projects / "Demo").samefile(projects / "demo")
+        asks = types.SimpleNamespace(server=types.SimpleNamespace(project="demo"), not_while_pictured=mock.Mock(side_effect=studio.StudioError("no", 403)))
+        for system in ("Windows", "macOS"):
+            with on(system):
+                studio.Handler.own_project(asks, "demo")
+                if two:
+                    self.assertRaises(studio.StudioError, studio.Handler.own_project, asks, "Demo")
+                else:
+                    studio.Handler.own_project(asks, "Demo")
+
     def test_two_projects_that_differ_in_a_capital_letter(self):   # on Linux they are two, and a page that is pictured reaches its own only
         page = types.SimpleNamespace(server=types.SimpleNamespace(project="Demo", refused=[]), path="/p/demo/x.html", headers={}, not_while_pictured=mock.Mock(side_effect=studio.StudioError("no")))
         for system, same in (("Windows", True), ("macOS", True), ("Linux", False)):

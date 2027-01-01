@@ -1487,7 +1487,7 @@ def _inside(root, rel):
     if drive.startswith("\\\\") and drive != root.drive.lower():
         return None   # \\computer\share: Windows would call that computer to look
     p = (root / rel).resolve()
-    if root.resolve() not in p.parents or ".studio" in [x.lower() for x in p.relative_to(root.resolve()).parts]:
+    if root.resolve() not in p.parents or ".studio" in [x.casefold() for x in p.relative_to(root.resolve()).parts]:
         return None   # outside the project, or in the studio's own records
     return p
 

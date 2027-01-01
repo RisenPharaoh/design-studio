@@ -206,10 +206,9 @@ def status(root, rid, d=None):
     has since stopped is shown as stopped."""
     if not ID_RE.fullmatch(rid or ""):
         raise ResearchError("bad research id")
-    d = _check_dir(d)
-    f = Path(root) / d / (rid + ".json")
+    f = studio_ai._inside(Path(root), "%s/%s.json" % (_check_dir(d), rid))   # (None: a link in the project leads out of it)
     try:
-        rec = studio_text.read_json(f)
+        rec = studio_text.read_json(f) if f else None
     except (OSError, ValueError):
         rec = None
     j = studio_ai.job_status(rid)

@@ -188,6 +188,12 @@ def safe_path(project, rel, must_exist=True):
     return p
 
 
+def within(root, p):
+    """Whether a file lies in this folder, also after the links on the way to it. On a Mac and on Linux git makes real links, so a project from
+    somebody else can hold some, and what they lead to is no part of it. (safe_path sees to that for every path that is asked for by its name.)"""
+    return root.resolve() in p.resolve().parents
+
+
 def in_studio_dir(rel):
     """Whether a project-relative path is inside the studio's own .studio folder (any letter case: Windows and a Mac ignore it)."""
     return any(part.casefold() == STUDIO_DIR for part in Path((rel or "").replace("\\", "/")).parts)
@@ -347,7 +353,10 @@ def tree(project):
             if studio_system.passing(n):
                 continue
             p = Path(dirpath) / n
-            st = p.stat()
+            try:
+                st = p.stat()
+            except OSError:   # a link that leads nowhere, as some editors make one beside a file that is open in them; or it is gone again
+                continue
             out.append({"path": (rel_dir + "/" + n) if rel_dir else n,
                         "size": st.st_size, "mtime": st.st_mtime})
     return out
@@ -478,7 +487,7 @@ def version_bytes(project, rel, vid):
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", vid or ""):
         raise StudioError("bad version id")
     f = history_dir(project, rel) / (vid + ".snap")
-    if not f.exists():
+    if not f.exists() or not within(project_root(project), f):
         raise StudioError("version not found", 404)
     return f.read_bytes()
 
@@ -555,6 +564,20 @@ def diff(project, rel, vid):
 
 # ---------------------------------------------------------------- file operations
 
+def _copy_folder(src, dst, leave=()):
+    """A link in it stays a link: what it leads to may lie outside the project. If something can't be copied, there is no half copy either."""
+    try:
+        dst.mkdir(parents=True)   # from here on it is this copy's own
+    except FileExistsError:
+        raise StudioError("Something with that name already exists.")
+    try:
+        shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns(*leave), dirs_exist_ok=True)
+    except (OSError, shutil.Error) as e:
+        shutil.rmtree(dst, ignore_errors=True)
+        why = e.args[0][0][2] if isinstance(e, shutil.Error) and isinstance(e.args[0], list) else e.strerror or e   # (it lists what it could not copy: from, to, why)
+        raise StudioError("%s could not be copied: %s" % (src.name, why))
+
+
 def duplicate(project, rel, new_rel=None):
     if not (rel or "").strip("/\\ "):
         raise StudioError("No file was given.")
@@ -576,7 +599,7 @@ def duplicate(project, rel, new_rel=None):
         if dst.exists():
             raise StudioError("A file with that name already exists.")
     if src.is_dir():
-        shutil.copytree(src, dst)
+        _copy_folder(src, dst)
     else:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -823,7 +846,7 @@ def export_zip(project):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(root.rglob("*")):
-            if f.is_file() and STUDIO_DIR not in f.relative_to(root).parts and not studio_system.passing(f.name):
+            if f.is_file() and within(root, f) and STUDIO_DIR not in f.relative_to(root).parts and not studio_system.passing(f.name):
                 z.write(f, "project/" + f.relative_to(root).as_posix())
     return buf.getvalue()
 
@@ -1234,7 +1257,7 @@ def export_handoff(project, rel):
         lines += ["", "## Brand rules", "", studio_brand.HANDOFF_RULES]
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for p in root.rglob("*"):
-                if not p.is_file() or STUDIO_DIR in p.relative_to(root).parts or studio_system.passing(p.name):
+                if not p.is_file() or not within(root, p) or STUDIO_DIR in p.relative_to(root).parts or studio_system.passing(p.name):
                     continue
                 r = p.relative_to(root).as_posix()
                 if p.suffix.lower() in (".html", ".htm") and r != rel_of(project, page):
@@ -1309,11 +1332,11 @@ def _safe_name(name):
 def _newest_support(ds_root):
     """The Claude Design page runtime (support.js) a .dc.html page needs: the system's own, else another design
     system's (it is the same runtime for every brand), so a system made outside Claude Design still gets one."""
-    cands = sorted(ds_root.rglob("support.js"), key=lambda p: p.stat().st_size, reverse=True)
+    cands = sorted((p for p in ds_root.rglob("support.js") if p.is_file() and within(ds_root, p)), key=lambda p: p.stat().st_size, reverse=True)
     if cands:
         return cands[0]
     for sp in sorted(p for p in projects_dir().iterdir() if p.is_dir() and (p / "_ds_manifest.json").exists() and p != ds_root):
-        if (sp / "support.js").is_file():
+        if (sp / "support.js").is_file() and within(sp, sp / "support.js"):
             return sp / "support.js"
     return None
 
@@ -1340,11 +1363,11 @@ def new_project(name, ds_project, starter=True, kind=None):
     target = dest / "_ds" / slug
     target.mkdir(parents=True)
     for f in DS_FILES:
-        if (ds_root / f).is_file():
+        if (ds_root / f).is_file() and within(ds_root, ds_root / f):
             shutil.copy2(ds_root / f, target / f)
     for d in DS_FOLDERS:
-        if (ds_root / d).is_dir():
-            shutil.copytree(ds_root / d, target / d)
+        if (ds_root / d).is_dir() and within(ds_root, ds_root / d):
+            shutil.copytree(ds_root / d, target / d, ignore=lambda folder, names: [n for n in names if (Path(folder) / n).is_symlink()])
     sup = _newest_support(ds_root)
     if sup:
         shutil.copy2(sup, dest / "support.js")
@@ -1372,7 +1395,7 @@ def duplicate_project(project, name):
     dest = projects_dir() / name
     if dest.exists():
         raise StudioError("A project with that name already exists.")
-    shutil.copytree(src, dest, ignore=shutil.ignore_patterns(STUDIO_DIR))
+    _copy_folder(src, dest, [STUDIO_DIR])
     # The copy keeps how its pages are organized (group, sections, design system); history, chats and comments start afresh.
     meta = {k: v for k, v in project_meta(project).items() if k in ("group", "sections", "designSystem")}
     meta.update(title=name, created=time.time())
@@ -1682,14 +1705,14 @@ def _fill_ds(ds_root, target, text, base):
     wanted = set(DS_FILES) | set(re.findall(re.escape(base) + r"([A-Za-z0-9_./-]+)", text))
     for rel in sorted(wanted):
         src, dst = ds_root / rel, target / rel
-        if src.is_file() and not dst.exists():
+        if src.is_file() and within(ds_root, src) and not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
     for d in DS_FOLDERS:
         if (ds_root / d).is_dir():
             for src in (ds_root / d).rglob("*"):
                 dst = target / src.relative_to(ds_root)
-                if src.is_file() and not dst.exists():
+                if src.is_file() and within(ds_root, src) and not dst.exists():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
 
@@ -2257,11 +2280,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_file(self, p):
-        if p.is_dir():
-            idx = p / "index.html"
-            if not idx.exists():
-                raise StudioError("no index.html here", 404)
-            p = idx
         ctype, body = studio_text.served(guess_mime(p), p.read_bytes())   # a page in windows-1252 is sent as that
         self.send_bytes(body, ctype)
 
@@ -2310,8 +2328,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def own_project(self, project):
         """A page that is being pictured reaches its own project only."""
-        mine = getattr(self.server, "project", None)
-        if mine and project is not None and studio_system.as_compared(str(project)) != studio_system.as_compared(mine):
+        mine, project = getattr(self.server, "project", None), project if project is None else str(project)
+        if not mine or project in (None, mine):
+            return
+        there = projects_dir() / project   # one folder under two names, unless the disk takes them for two (a Mac's can)
+        if studio_system.as_compared(project) != studio_system.as_compared(mine) or (there.is_dir() and not there.samefile(projects_dir() / mine)):
             self.not_while_pictured("A page can't reach another project while its picture is taken.")
 
     def not_while_pictured(self, why):
@@ -2463,6 +2484,10 @@ class Handler(BaseHTTPRequestHandler):
                 at = page_top(text)
                 text = text[:at] + tag + text[at:]
                 return self.send_bytes(text.encode("utf-8"), "text/html; charset=utf-8")
+            if p.is_dir():   # its index.html can be a link: by its own name it is looked at like every file
+                p = file_path(project, rel.rstrip("/") + "/index.html")
+                if in_studio_dir(rel_of(project, p)):
+                    raise StudioError("not served", 403)
             return self.send_file(p)
         if not path.startswith("/api/"):
             raise StudioError("not found", 404)

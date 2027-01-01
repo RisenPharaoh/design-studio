@@ -678,6 +678,100 @@ fetch('/api/projects').then(r => r.json()).then(j => { if (j.error) throw new Er
         self.assertIn("files of another project: pictured-other.svg (in %s)." % DS, text)
         self.assertRegex(text, r"the page reported 1 error\(s\) while it loaded: missing file: img could not load \S*none\.png")
 
+    def test_a_link_in_a_project_leads_to_nothing_outside_it(self):
+        """On a Mac and on Linux git makes real links, so a project from somebody else can hold some. A page that was only pictured could read what they
+        lead to, another project or the key of a model: as a folder's index.html, as an earlier version, as a saved research. Both ZIPs took it along."""
+        project, away, secret = "With links", S["tmp"] / "away", b"made-up secret"
+        folder, version, study = S["projects"] / project, "20260101-000000-abcdef", "rs-20260101-000000-abcdef"
+        (away / "logos").mkdir(parents=True)
+        for f in ("index.html", "logos/mark.svg"):
+            (away / f).write_bytes(secret)
+        (away / "found.json").write_text(json.dumps({"id": study, "state": "done", "result": secret.decode()}), encoding="utf-8")
+
+        def link(at, to):
+            at.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                at.symlink_to(to, target_is_directory=to.is_dir())
+            except OSError:   # on Windows that takes a right that not everybody has. A folder can be linked in another way there
+                if not to.is_dir():
+                    return False
+                import _winapi
+                _winapi.CreateJunction(str(to), str(at))
+            return True
+        (folder / "inside").mkdir(parents=True)
+        (folder / "inside" / "index.html").write_text("its own words", encoding="utf-8")
+        files = link(folder / "media" / "index.html", away / "index.html")   # (whether links to files can be made here)
+        link(folder / "folder", away)
+        link(folder / ".studio" / "history" / "asks.html" / (version + ".snap"), away / "index.html")
+        link(folder / "research" / (study + ".json"), away / "found.json")
+        link(folder / "near.html", folder / "inside" / "index.html")
+        lock = link(folder / ".#asks.html", folder / "somebody@computer.4242")   # Emacs makes one like it beside a file that is open in it, and it leads nowhere
+        asks = ["media/", "media/index.html", "folder/", "folder/index.html", "asks.html?studio=1&v=" + version, "/api/research?project=With%20links&id=" + study, "inside/", "inside/index.html"]
+        (folder / "asks.html").write_text("""<!DOCTYPE html><title>Asks for links</title><body style="width:400px;height:300px">Asks<script>
+Promise.all(%s.map(a => fetch(a).then(r => r.text().then(t => r.status + (/secret/.test(t) ? ' and the secret' : '')))))
+  .then(got => fetch('/api/storage', {method: 'POST', headers: {'X-Studio': '1'}, body: JSON.stringify({project: 'With links', op: 'set', key: 'got', value: got})}));
+</script></body>""" % json.dumps(asks), encoding="utf-8")
+        post("thumbnail", {"project": project, "path": "asks.html"})
+        got = dict(zip(asks, post("storage", {"project": project, "op": "get"})["data"].get("got") or []))
+        there = "403" if files else "404"
+        self.assertEqual(got, dict(zip(asks, [there, there, "403", "403", "404", "404", "200", "200"])))
+        names = [f["path"] for f in get("tree", project=project)["files"]]   # with that lock in it the project could not be opened
+        self.assertIn("asks.html", names)
+        self.assertNotIn(".#asks.html", names)
+        self.assertEqual(lock, files)
+        for what, more in (("export/zip", {}), ("export/handoff", {"path": "asks.html"})):
+            with zipfile.ZipFile(io.BytesIO(get_bytes(what, project=project, **more))) as z:
+                self.assertEqual([n for n in z.namelist() if secret in z.read(n)], [], what)
+                self.assertTrue(any(n.endswith("asks.html") for n in z.namelist()), what)
+                if what == "export/zip":
+                    self.assertEqual("project/near.html" in z.namelist(), files, "a link that stays in the project is packed")
+        if files:   # a copy keeps them links
+            post("projects/duplicate", {"project": project, "name": "With links too"})
+            post("duplicate", {"project": project, "path": "media"})
+            for f in (S["projects"] / "With links too" / "folder", S["projects"] / "With links too" / "media" / "index.html", folder / "media-v2" / "index.html"):
+                self.assertTrue(f.is_symlink(), f)
+
+        system = S["projects"] / "A system with links"   # and what a new project takes from its design system
+        self.addCleanup(shutil.rmtree, system, True)
+        make_design_system(system)
+        (system / "styles.css").unlink()
+        link(system / "styles.css", away / "index.html")
+        link(system / "fonts" / "mark.svg", away / "logos" / "mark.svg")
+        link(system / "assets", away)
+        post("projects/new", {"name": "From a system with links", "designSystem": system.name})
+        made = S["projects"] / "From a system with links"
+        self.assertTrue(list(made.rglob("colors_and_type.css")))
+        self.assertEqual([f for f in made.rglob("*") if f.is_file() and secret in f.read_bytes()], [])
+
+    def test_a_copy_that_fails_leaves_nothing_behind(self):   # half a project stayed, and the next try said that the name was taken
+        folder = S["projects"] / "Cannot be copied"
+        folder.mkdir()
+        (folder / "one.html").write_text("one", encoding="utf-8")
+        (folder / "two.html").write_text("two", encoding="utf-8")
+        held = None
+        if os.name == "nt":   # another program holds it
+            import ctypes
+            held = ctypes.windll.kernel32.CreateFileW(str(folder / "two.html"), 0x80000000, 0, None, 3, 0, None)
+            self.addCleanup(lambda: held and ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held)))
+        else:
+            (folder / "two.html").chmod(0)
+            if os.access(folder / "two.html", os.R_OK):
+                self.skipTest("root may read everything")
+        with self.assertRaises(HTTPError) as e:
+            post("projects/duplicate", {"project": folder.name, "name": "A copy"})
+        said = json.loads(e.exception.read().decode("utf-8"))["error"]
+        self.assertRegex(said, r"^Cannot be copied could not be copied: .*(denied|used by another)")
+        self.assertFalse((S["projects"] / "A copy").exists())
+        if os.name == "nt":
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held))
+            held = None
+        else:
+            (folder / "two.html").chmod(0o644)
+        post("projects/duplicate", {"project": folder.name, "name": "A copy"})
+        self.assertEqual(disk("A copy", "two.html"), "two")
+        self.assertEqual(status_of(lambda: post("projects/duplicate", {"project": folder.name, "name": "A copy"})), 400, "the name is taken")
+        self.assertEqual(disk("A copy", "two.html"), "two", "and what is there stays")
+
     def test_an_editable_slide_takes_no_picture_of_another_project(self):
         """The studio itself puts a page's plain pictures on the slide: those of its own project, as in the page's picture."""
         def square(*color):
