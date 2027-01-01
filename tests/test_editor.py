@@ -351,9 +351,118 @@ class NothingIsLost(Editor):
         b, project = self.b, self.project()
         b.editor("Fair poster.html", project)
         self.change(b, "li:nth-child(1)")
-        b.js("(() => { const was = window.fetch; window.fetch = (u, o) => /api\\/file\\?/.test(String(u)) ? new Promise(r => setTimeout(r, 2500)).then(() => was(u, o)) : was(u, o); })()")
+        self.slowly(b, 2500)
         self.meanwhile(b, ("Free entry", "Free entry for all"))
         b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, shown again", 14)
+
+    @staticmethod
+    def slowly(b, ms, what=r"/api/file\?"):
+        """From now on the studio takes its time with these answers, as on a busy PC. (0: no longer.)"""
+        b.js("(() => { const was = window.__fetch = window.__fetch || window.fetch; window.fetch = (u, o) => %d && new RegExp(%s).test(String(u)) ? new Promise(r => setTimeout(r, %d)).then(() => was(u, o)) : was(u, o); })()"
+             % (ms, json.dumps(what), ms))
+
+    def reload(self, b):
+        b.js("document.querySelector('#frame').contentDocument.__old = true; document.querySelector('#reloadBtn').click()")
+        b.wait("(() => { const d = document.querySelector('#frame').contentDocument; return d && !d.__old && d.getElementById('__studio_layer'); })()", "the page, read again")
+
+    @staticmethod
+    def field(b, name, value):
+        """Type into a field of the Edit tab."""
+        b.js("(() => { const i = document.querySelector('#pane-edit input[title=%s]'); i.scrollIntoView({ block: 'center' }); i.focus(); i.select(); })()" % name)
+        b.words(value)
+
+    LI = "document.querySelector('#frame').contentDocument.querySelector('li:nth-child(%d)').style.cssText"
+
+    def test_what_is_typed_and_pressed_while_the_page_is_read_again(self):   # the tab looked alive, and typing, Apply and Discard did nothing
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)")
+        self.slowly(b, 2500)
+        self.reload(b)
+        self.field(b, "line-height", "60")
+        b.press("Tab")
+        b.click("#edApply")
+        self.until(lambda: '<li style="font-style: italic; line-height: 60px;">Cakes and jam</li>' in self.there(), "both changes in the file")
+        self.slowly(b, 0)
+        b.wait("document.querySelector('#frame').contentDocument.readyState === 'complete' && %s === 'font-style: italic; line-height: 60px;'" % (self.LI % 1), "the page with them")
+        time.sleep(1.5)
+        self.assertEqual((b.dialog(), b.state()), ("", "No changes"))
+        self.change(b, "li:nth-child(2)")
+        self.slowly(b, 2500)
+        self.reload(b)
+        b.button("Discard", "#pane-edit")
+        time.sleep(4)
+        self.assertEqual((b.js(self.LI % 2), b.state()), ("", "No changes"))
+        self.assertEqual(self.there().count("style="), 1)
+
+    def test_a_field_that_only_has_the_keyboard_is_no_change(self):   # the height that the line had before went into the file, though nobody had typed it
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)", press=None)
+        self.field(b, "font-size", "48")
+        b.press("Tab")
+        there = b.js("document.activeElement.title")
+        self.assertEqual(there, "line-height")
+        self.meanwhile(b, ("Free entry", "Free entry for all"))
+        b.wait("(document.querySelector('#edState') || {}).textContent.startsWith('1 change shown')", "the change, shown again")
+        self.assertEqual((b.js(self.LI % 1), b.js("document.activeElement.title")), ("font-size: 48px;", there))
+        self.assertEqual(b.js("document.activeElement.value"), "67.2", "and the field shows what the page has now")
+
+    def test_reload_right_after_apply(self):   # "The studio could not write this change itself: Cannot read properties of null", and it had not
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)")
+        for what in (r"/api/file\?", r"/api/file$"):   # while it reads the file, and while it writes it
+            self.slowly(b, 1500, what)
+            b.js("document.querySelector('#edApply').click()")
+            time.sleep(0.3)
+            self.reload(b)
+            self.until(lambda: "font-style: italic" in self.there(), "the change in the file")
+            self.slowly(b, 0)
+            b.wait("(document.querySelector('#edState') || {}).textContent === 'No changes'", "the tab without it")
+            time.sleep(1)
+            self.assertEqual((b.dialog(), b.state()), ("", "No changes"), what)
+            (self.folder / "Fair poster.html").write_text(SHEET, encoding="utf-8")
+            b.wait("!%s" % (self.LI % 1), "the page as it was")
+            time.sleep(1)
+            b.button("Italic", "#pane-edit")
+
+    def test_two_clicks_on_apply_are_one(self):   # the second found the file changed, by the first
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)")
+        self.slowly(b, 400, "/api/file")
+        b.js("(a => { a.click(); a.click(); })(document.querySelector('#edApply'))")
+        self.until(lambda: "font-style: italic" in self.there(), "the change in the file")
+        time.sleep(2)
+        self.assertEqual((b.dialog(), self.there().count("style=")), ("", 1))
+
+    def test_what_is_changed_while_apply_is_at_work(self):   # it was gone, without a word
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)")
+        self.slowly(b, 1500, "/api/file$")
+        b.js("document.querySelector('#edApply').click()")
+        time.sleep(0.4)
+        self.field(b, "font-size", "48")
+        self.until(lambda: "font-style: italic" in self.there(), "the first change in the file")
+        b.wait("(document.querySelector('#edState') || {}).textContent.startsWith('1 change shown') && /font-size: 48px/.test(%s)" % (self.LI % 1), "the second one, still shown")
+        self.slowly(b, 0)
+        b.click("#edApply")
+        self.until(lambda: '<li style="font-style: italic; font-size: 48px;">Cakes and jam</li>' in self.there(), "both in the file")
+
+    def test_quit_with_a_change_that_is_not_back_yet(self):   # "Your work is saved", it said, and the change was gone
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)")
+        self.slowly(b, 12500)
+        self.reload(b)
+        b.js("document.querySelector('#quitBtn').click()")
+        self.assertIn("not saved yet", b.js("document.querySelector('#modalBody').textContent"))
+        b.button("Quit", "#modal")
+        b.wait("/still being read/.test(document.querySelector('#toasts').textContent)", "a word about it", 20)
+        self.assertEqual(call("GET", "/api/ping")["app"], "design-studio", "it still runs")
+        b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, shown again", 20)
 
     def test_the_next_part_waits_for_the_change_before(self):   # a click while the page was being read again, and the first change came back onto what was selected then
         b, project = self.b, self.project()
@@ -572,7 +681,7 @@ class NothingIsLost(Editor):
         second = SHEET.replace("Village fair", "Second page")
         b, project = self.b, self.project(**{"Second.html": second})
         b.editor("Fair poster.html", project)
-        b.js("(() => { const was = window.fetch; window.fetch = (u, o) => /api\\/file\\?.*Second/.test(String(u)) ? new Promise(r => setTimeout(r, 2000)).then(() => was(u, o)) : was(u, o); })()")
+        self.slowly(b, 2000, r"/api/file\?.*Second")
         b.js("document.querySelector('#frame').addEventListener('load', () => { window.__late = (window.__late || 0) + 1; }); document.querySelector('#reloadBtn').click()")
         b.js("[...document.querySelectorAll('#pageList .pl-item')].find(x => x.querySelector('.pl-name').textContent.trim() === 'Second').click()")
         b.wait("window.__late", "the first page, which is ready now")

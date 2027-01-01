@@ -2545,7 +2545,8 @@ html.__studio_text *{cursor:text!important}
     // Inside of it, or in its own tag: it still ends where it did. (The same change can often be seen in two ways: both are looked at.)
     const same = [[head, was.length - Math.min(foot, most - head)], [Math.min(head, most - foot), was.length - foot]];   // the same up to the one, and from the other on
     const endOf = () => { const ix = indexSource(now), k = ix.toks.findIndex(t => t.t === 'start' && t.s === s); return k >= 0 && ix.end[k] >= 0 ? ix.toks[ix.end[k]].e : -1; };
-    for (const [a, z] of same) if (((open <= a && close >= z) || (name < a && open >= z)) && endOf() === e + more) return s;
+    const named = a => name < a || (name === a && /[\s/>]/.test(now[name]));   // its name is as it was: what changed begins behind it
+    for (const [a, z] of same) if (((open <= a && close >= z) || (named(a) && open >= z)) && endOf() === e + more) return s;
     return between();   // changed in several places
   }
   const partsOf = (doc, tag) => [...doc.getElementsByTagName(tag)].filter(e => !e.closest('#__studio_layer'));
@@ -2579,21 +2580,22 @@ html.__studio_text *{cursor:text!important}
     const all = $$('#pane-edit input, #pane-edit textarea'), f = all[t.nth], was = S.fieldWas;
     if (!f || all.length !== t.of) return;
     f.focus();
-    f.value = ''; f.value = t.value;   // (that brings the cursor to its end: a number has no other place for it)
+    const says = t.more ? t.value : f.value;   // (where nothing was typed it shows what the page has now: a line's height goes along with the size of its type, and is no change)
+    f.value = ''; f.value = says;   // (that brings the cursor to its end: a number has no other place for it)
     if (t.from != null) f.setSelectionRange(t.from, t.to);
-    f.dispatchEvent(new Event('input'));
-    S.fieldWas = t.more ? was : t.value;
+    if (t.more) f.dispatchEvent(new Event('input'));
+    S.fieldWas = t.more ? was : says;
   }
   // A change that is not applied outlives a page that is read again: Reload, Undo, a change on disk, all slides or one
   function keepEd() {
     const field = S.ed && typing();
     if (!edDirty() && !(field && field.more)) return;
     edPlace();
-    S.kept = { project: S.project, path: S.path, place: S.ed.place, changes: S.ed.changes, attrs: S.ed.attrs, field };
+    S.kept = { project: S.project, path: S.path, place: S.ed.place, changes: S.ed.changes, attrs: S.ed.attrs, field, of: S.ed.of || S.ed };
   }
   function keptGone() {
     const k = S.kept;
-    S.kept = null; S.pendingSel = null;
+    S.kept = null; S.pendingSel = null; S.lost = (S.lost || 0) + 1;
     const list = Object.entries({ ...k.changes, ...k.attrs }).map(([p, v]) => p + ' ' + (v === null ? 'removed' : v));
     if (k.field && k.field.more && !list.some(x => x.includes(k.field.value))) list.push(k.field.value);
     toast('The page was changed there meanwhile, so what you had not applied could not be put back: ' + list.join(', '), true, 12000);
@@ -2611,6 +2613,13 @@ html.__studio_text *{cursor:text!important}
     if (k) tries.forEach((ms, i) => setTimeout(() => look(i === tries.length - 1, 40), ms));
   }
   async function keptBack() { for (let i = 0; i < 100 && S.kept && !S.previewing; i++) await new Promise(r => setTimeout(r, 100)); }   // the page is being read again
+  // Before something goes on that needs the change. True: it can't yet. The change is not back, or it was given up just now, and the word about that is on the screen
+  async function keptWaits() {
+    const lost = S.lost;
+    await keptBack();
+    if (S.kept && !S.previewing) { toast('The page is still being read, so your change is not back yet. Try again in a moment.', true); return true; }
+    return S.lost !== lost;
+  }
   function restorePendingSel() {
     const k = S.kept && !S.previewing && S.kept.project === S.project && S.kept.path === S.path ? S.kept : null, doc = frame.contentDocument;
     const n = !k && S.pendingSel && findByKey(S.pendingSel);
@@ -2620,7 +2629,7 @@ html.__studio_text *{cursor:text!important}
     if (t === null) return keptGone();
     if (!t) return;
     const field = typing() || k.field;   // (what was typed meanwhile too)
-    S.kept = null; S.pendingSel = null; S.ed = null; S.sel = t; edBegin(t);
+    S.kept = null; S.pendingSel = null; S.ed = null; S.sel = t; edBegin(t); S.ed.of = k.of;
     Object.entries(k.changes).forEach(([p, v]) => edSet(p, v));
     Object.entries(k.attrs).forEach(([a, v]) => edAttr(a, v));
     select(t, true); renderEdit();
@@ -3774,15 +3783,15 @@ html.__studio_text *{cursor:text!important}
   let leaving = null;
   function edLeave() { return leaving || (leaving = edAsk().finally(() => { leaving = null; })); }
   async function edAsk() {
-    await keptBack();
+    if (await keptWaits()) return false;
     if (!edDirty()) return true;
     const keep = await askKeep('Save your edits?', 'You changed the look of <' + describe(S.ed.el) + '> and have not applied it. Apply the changes to the page?', 'Apply');
     if (keep === null) return false;
-    if (keep) { await keptBack(); await edApply(); } else { S.kept = null; edDiscard(true); }   // (while the question was open, the page may have been read again)
+    if (keep) { if (await keptWaits()) return false; await edApply(); } else { S.kept = null; edDiscard(true); }   // (while the question was open, the page may have been read again)
     return !edDirty();
   }
   function edSet(prop, value) {
-    if (!S.ed) return;
+    if (!S.ed) { if (S.kept) S.kept.changes[prop] = value === null || value === '' ? null : String(value); return; }   // (the page is being read again: it comes back with the rest)
     edPlace();
     const el = S.ed.el;
     if (value === null || value === '') { S.ed.changes[prop] = null; el.style.removeProperty(prop); }
@@ -3790,7 +3799,7 @@ html.__studio_text *{cursor:text!important}
     refreshBoxes(); edStatus();
   }
   function edAttr(name, value) {
-    if (!S.ed) return;
+    if (!S.ed) { if (S.kept) S.kept.attrs[name] = value; return; }
     edPlace();
     if (!(name in S.ed.origAttrs)) S.ed.origAttrs[name] = S.ed.el.getAttribute(name);
     S.ed.attrs[name] = value;
@@ -3798,6 +3807,7 @@ html.__studio_text *{cursor:text!important}
     refreshBoxes(); edStatus();
   }
   function edDiscard(quiet) {
+    if (S.kept && !quiet) { S.kept = null; if (!S.sel) renderEdit(); toast('Edits discarded'); return; }   // the page is being read again, and comes without them
     if (!S.ed) return;
     const el = S.ed.el;
     if (S.ed.orig === null) el.removeAttribute('style'); else el.setAttribute('style', S.ed.orig);
@@ -3844,14 +3854,18 @@ html.__studio_text *{cursor:text!important}
     for (let i = s; i < src.length; i++) { const c = src[i]; if (q) { if (c === q) q = null; } else if (c === '"' || c === "'") q = c; else if (c === '>') return i + 1; }
     return -1;
   }
-  async function edApply() {
+  let applying = null;
+  function edApply() { return applying || (applying = edWrite().finally(() => { applying = null; })); }   // (a double click is one)
+  async function edWrite() {
+    if (S.kept && await keptWaits()) return;   // the page is being read again: as soon as the change is back
     if (!edDirty()) return;
-    const project = S.project, path = S.path, el = S.ed.el, ch = { ...S.ed.changes }, at = { ...S.ed.attrs };
+    const project = S.project, path = S.path, ed = S.ed, el = ed.el, ch = { ...ed.changes }, at = { ...ed.attrs };
     const vals = Object.values(ch).concat(Object.values(at)).filter(v => v != null);
     if (vals.some(v => /\{\{|\}\}|"/.test(v) && !/^[^"]*$/.test(v.replace(/"/g, '')))) { toast('A value contains characters the file cannot hold; use Apply via Claude.', true); return; }
     try {
       const cur = await api('file?' + qs({ project, path }));
-      const src = cur.content, was = S.ed.place;
+      if (S.ed !== ed) return S.project === project && S.path === path ? edWrite() : undefined;   // the page was read again meanwhile
+      const src = cur.content, was = ed.place;
       let loc = null;
       if (was && was.src !== null && was.s >= 0 && was.src !== src) {   // the file was changed, and the page is not read again yet
         const s = follow(was.src, src, was.s, was.e);
@@ -3876,8 +3890,12 @@ html.__studio_text *{cursor:text!important}
       const r = await api('file', { project, path, content: out, label: 'Edit: <' + el.tagName.toLowerCase() + '> ' + Object.keys(ch).concat(Object.keys(at)).slice(0, 4).join(', '), baseMtime: cur.mtime });
       if (S.project !== project || S.path !== path) return;
       S.mtime = String(r.mtime); S.source = out; renderCode(); if (S.rightTab === 'history') renderHistory();
-      S.ed.changes = {}; S.ed.attrs = {}; S.ed.orig = el.getAttribute('style'); S.ed.place = null;
-      S.pendingSel = selKey(el);
+      // What is in the file now is no change any more, but what was changed while it was written is. The page may have been read again meanwhile, or be about to
+      const mine = e => e && (e === ed || e.of === (ed.of || ed)), now = mine(S.ed) ? S.ed : mine(S.kept) ? S.kept : null;
+      const rest = (all, done) => Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== done[k]));
+      if (now) { now.changes = rest(now.changes, ch); now.attrs = rest(now.attrs, at); }
+      if (now && now === S.kept && !Object.keys(now.changes).length && !Object.keys(now.attrs).length && !(now.field && now.field.more)) S.kept = null;
+      if (S.ed === ed) { ed.orig = el.getAttribute('style'); ed.place = null; S.pendingSel = selKey(el); }
       toast('Edits applied to the page');
       reloadSoon(project, path);
     } catch (e) {
@@ -4497,7 +4515,7 @@ html.__studio_text *{cursor:text!important}
     }
   });
   $('#quitBtn').onclick = async () => {
-    const open = S.path && (S.codeDirty || edDirty() || notesDirty());
+    const open = S.path && (S.codeDirty || edDirty() || S.kept || notesDirty());
     if (!(await askConfirm('Quit Design Studio', 'Stop Design Studio? ' + (open ? 'What is not saved yet is asked about next.' : 'Your work is saved.') + ' Start it again from the desktop icon.', 'Quit'))) return;
     if (!(await leaveAll())) return;
     try { await api('shutdown', {}); } catch (e) { /* it is stopping */ }
