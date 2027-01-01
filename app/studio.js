@@ -2111,6 +2111,7 @@
     S.path = path; S.sel = null; S.pendingSel = null; S.rootName = null; S.propsMeta = null; S.preview = null; S.overrides = {};
     S.editmodeAvailable = false; S.editmodeOpen = false; S.maxHeight = 0; S.source = null; S.codeDirty = false;
     S.mtime = null;   // the previous page's save time must not be compared with this page's
+    S.since = Date.now();
     clearCommentDraft();
     renderCrumbs(); renderTree(); renderPages();
     $('#overview').hidden = true; $('#canvasBar').hidden = false; $('#tools').classList.remove('idle');
@@ -2167,6 +2168,7 @@
     const on = inFrame();
     if (on && (on.project !== S.project || on.path !== S.path)) {
       if (asking) return;   // Back moved the frame too: the address says already where to go, once the question is answered
+      if (frame.contentWindow.performance.timeOrigin < S.since) return;   // no link: it set off before this page was chosen, and is ready only now
       history.replaceState(null, '', '#/p/' + encodeURIComponent(on.project) + '/' + encPath(on.path));   // (the link was the step already)
       route();
       return;

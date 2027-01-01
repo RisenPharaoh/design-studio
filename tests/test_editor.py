@@ -75,7 +75,11 @@ class Hands(Browser):
         time.sleep(0.2)
 
     def dialog(self):
-        return "" if self.js("document.querySelector('#modal').hidden") else self.js("document.querySelector('#modalTitle').textContent")
+        """What the open box asks, "" if there is none. The keyboard is in it then: it gets there a moment after the box."""
+        if self.js("document.querySelector('#modal').hidden"):
+            return ""
+        self.wait("document.querySelector('#modal').hidden || document.querySelector('#modal').contains(document.activeElement)", "the keyboard in the box", 10)
+        return self.js("document.querySelector('#modalTitle').textContent")
 
     def toasts(self):
         return self.js("[...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).join(' | ')")
@@ -140,7 +144,7 @@ class Editor(unittest.TestCase):
             if what():
                 return
             time.sleep(0.1)
-        self.fail("waited %d s for: %s" % (secs, why))
+        self.fail("waited %d s for: %s. The open box: %r. The studio said: %r" % (secs, why, self.b.dialog(), self.b.toasts()))
 
     def answered(self, project, page, result, **more):
         """A message about a page, with its reply, as an AI engine leaves it in the project."""
@@ -564,6 +568,20 @@ class NothingIsLost(Editor):
         b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, still shown")
         self.assertEqual(b.at(), ["Fair poster.html"] * 2)
 
+    def test_a_page_that_is_ready_late_is_no_link(self):   # it was taken for one that somebody had clicked in it, and the studio went back to it
+        second = SHEET.replace("Village fair", "Second page")
+        b, project = self.b, self.project(**{"Second.html": second})
+        b.editor("Fair poster.html", project)
+        b.js("(() => { const was = window.fetch; window.fetch = (u, o) => /api\\/file\\?.*Second/.test(String(u)) ? new Promise(r => setTimeout(r, 2000)).then(() => was(u, o)) : was(u, o); })()")
+        b.js("document.querySelector('#frame').addEventListener('load', () => { window.__late = (window.__late || 0) + 1; }); document.querySelector('#reloadBtn').click()")
+        b.js("[...document.querySelectorAll('#pageList .pl-item')].find(x => x.querySelector('.pl-name').textContent.trim() === 'Second').click()")
+        b.wait("window.__late", "the first page, which is ready now")
+        self.assertEqual(b.at()[0], "Second.html")
+        b.wait("(() => { const d = document.querySelector('#frame').contentDocument; return d && d.querySelector('h1') && d.querySelector('h1').textContent === 'Second page'; })()", "the second page", 15)
+        time.sleep(0.5)
+        self.assertEqual(b.at(), ["Second.html", "Second.html"])
+        self.assertIn("Second.html", b.js("document.querySelector('#crumbs').textContent"))
+
     def test_back_after_a_link_in_the_page(self):   # Back moves the page in the frame by itself then
         b, project = self.b, self.project(**{"Fair poster.html": SHEET.replace("Free entry", '<a href="Programme.html">Programme</a>'), "Programme.html": SHEET})
         b.go("#/p/" + quote(project), "document.querySelector('#pageList .pl-item')")
@@ -618,13 +636,15 @@ class NothingIsLost(Editor):
         b.js("document.querySelector('#modal input').value = 'Poster'")
         b.key("Enter")
         b.wait("document.querySelector('#modalTitle').textContent === 'Save your edits?'", "the question")
+        self.assertEqual(b.dialog(), "Save your edits?")
         self.assertTrue((self.folder / "Fair poster.html").is_file())
         b.key("Enter")
         self.until(lambda: (self.folder / "Poster.html").is_file(), "the page under its new name")
         self.assertIn("font-style: italic", self.there("Poster.html"))
         # and Quit asks too
         b.wait("/Poster.html/.test(document.querySelector('#crumbs').textContent)", "the renamed page")
-        time.sleep(1.5)
+        b.wait("(() => { const d = document.querySelector('#frame').contentDocument; return d && decodeURIComponent(d.location.pathname).endsWith('/Poster.html') && d.getElementById('__studio_layer'); })()", "it in the frame")
+        time.sleep(0.8)
         self.change(b, "li:nth-child(3)")
         b.js("document.querySelector('#quitBtn').click()")
         self.assertIn("not saved yet", b.js("document.querySelector('#modalBody').textContent"))
