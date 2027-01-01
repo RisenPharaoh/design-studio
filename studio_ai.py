@@ -23,10 +23,12 @@ own LLM are used only when chosen in the home page's Settings tab. Files the AI 
 in the studio's History, so they can be undone.
 """
 import base64
+import errno
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -35,6 +37,7 @@ from pathlib import Path
 
 import studio_brand
 import studio_engines
+import studio_system
 import studio_text
 
 JOBS = {}
@@ -71,6 +74,10 @@ def find_claude(settings):
     if local:
         bundled = sorted(Path(local).glob("Claude-Data/*/claude-code/*/*/claude.exe"), key=_version_key)
         cand.extend(reversed(bundled))
+    if not studio_system.WINDOWS:   # a studio that wasn't started in a terminal may not have these on its PATH
+        cand += [Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")]
+    if studio_system.MAC:   # the copy inside the Claude desktop app
+        cand += sorted((home / "Library" / "Application Support" / "Claude" / "claude-code").glob("*/claude.app/Contents/MacOS/claude"), key=_version_key, reverse=True)
     for c in cand:
         c = _behind_cmd(c) if c and c.is_file() else None
         if c:
@@ -578,11 +585,22 @@ def stop(jid):
 
 
 def _kill_tree(proc):
-    """End a process and everything it started (on Windows a launcher's children outlive a plain kill)."""
+    """End a process and everything it started (a launcher's children outlive a plain kill). Outside Windows they are one group, because
+    the process was started with start_new_session. What an AI engine runs is in a group of its own again, and only the engine can end it:
+    so it is asked first, as by Ctrl+C, and has five seconds."""
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGINT)
+                end = time.monotonic() + 5
+                while proc.poll() is None and time.monotonic() < end:
+                    time.sleep(0.05)
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):   # it has no group of its own, or nobody is left in it (a Mac refuses then)
+                pass
         if proc.poll() is None:
             proc.kill()
     except (OSError, subprocess.SubprocessError):
@@ -639,7 +657,7 @@ _moves = []   # (the project's folder, when, the old name, the new one) of what 
 
 
 def _key(root):
-    return str(Path(root).resolve()).lower()
+    return studio_system.as_compared(str(Path(root).resolve()))
 
 
 def _moved(path, old_rel, new_rel):
@@ -718,7 +736,7 @@ def _text_state(root):
         dirnames[:] = [d for d in dirnames if d != ".studio"]
         for n in filenames:
             p = Path(dirpath) / n
-            if p.suffix.lower() not in TEXT_EXT or n.endswith(".studio-tmp"):
+            if p.suffix.lower() not in TEXT_EXT or studio_system.passing(n):
                 continue
             try:
                 st = p.stat()
@@ -735,7 +753,7 @@ def _files_now(root):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != ".studio"]
         for n in filenames:
-            if n.endswith(".studio-tmp"):
+            if studio_system.passing(n):
                 continue
             p = Path(dirpath) / n
             try:
@@ -1158,9 +1176,9 @@ def _claude_turn(exe, settings, root, rules, prompt, job, resume=None, tools=(),
     try:
         proc = subprocess.Popen(cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", env=dict(os.environ, **LOAD_RULES),
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=True)   # see _kill_tree
     except OSError as e:
-        if getattr(e, "winerror", None) != 206:   # Windows takes no longer command line
+        if getattr(e, "winerror", None) != 206 and (os.name == "nt" or e.errno != errno.E2BIG):   # the system takes no longer command line
             raise
         return False, "The project's `deny` and `ask` rules (in `.claude`), or a page's question, are too long to hand to Claude Code.", resume, False
     with _jobs_lock:
@@ -1656,18 +1674,19 @@ def _llm_tool(ctx, name, args):
         rel = req.get("path") or ""
     if name == "list_files":
         folder = str(args.get("folder") or "").strip("/\\ ")
-        base = _inside(root, folder) if folder else root
+        top = root.resolve()   # as _inside has it: the projects folder can be a link to another disk
+        base = _inside(root, folder) if folder else top
         if not base or not base.is_dir():
             return "There is no folder %s in the project." % folder, [], None
         rows = []
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d.lower() != ".studio")
             for n in sorted(filenames):
-                if n.endswith(".studio-tmp"):
+                if studio_system.passing(n):
                     continue
                 p = Path(dirpath) / n
                 try:
-                    rows.append("%s (%s KB)" % (p.relative_to(root).as_posix(), max(1, round(p.stat().st_size / 1024))))
+                    rows.append("%s (%s KB)" % (p.relative_to(top).as_posix(), max(1, round(p.stat().st_size / 1024))))
                 except OSError:
                     continue
         more = len(rows) - 400

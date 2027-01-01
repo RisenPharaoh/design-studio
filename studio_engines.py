@@ -10,13 +10,13 @@
 The engine is chosen in the home page's Settings tab and kept in studio-settings.json ("engine"). An own LLM's key is
 typed by the owner in that tab and kept in studio-secrets.json beside the settings (not in git), sealed with Windows'
 DPAPI for this Windows user; it is never sent back to the browser. A sandbox studio (--projects) keeps it in memory only.
+On a Mac and on Linux it isn't sealed: the key is in that file as it is, and only this user may read the file.
 """
 import base64
 import ipaddress
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import threading
@@ -25,6 +25,8 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+
+import studio_system
 
 ROOT = Path(__file__).resolve().parent
 SECRETS_FILE = ROOT / "studio-secrets.json"
@@ -37,7 +39,10 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")   # the own-LLM engine talks to 
 CODEX_INSTALL = ("Codex is OpenAI's coding agent. Install the Codex app from the Microsoft Store (it carries the Codex"
                  " program Design Studio drives), or the Codex CLI: Node.js, then `npm install -g @openai/codex` in"
                  " PowerShell. Then sign in once and press Check again. If it is installed somewhere Design Studio does"
-                 " not look, give the path of codex.exe below.")
+                 " not look, give the path of codex.exe below.") if studio_system.WINDOWS else (
+                 "Codex is OpenAI's coding agent. Install the Codex CLI: Node.js, then `npm install -g @openai/codex` in a"
+                 " terminal" + (", or the Codex app for the Mac" if studio_system.MAC else "") + ". Then sign in once and press Check"
+                 " again. If it is installed somewhere Design Studio does not look, give the path of codex below.")
 CODEX_PACKAGES = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
 _appx_cache = {"time": 0, "value": None}
 
@@ -72,13 +77,15 @@ def _dpapi(data, protect):
 
 def _seal(text):
     raw = text.encode("utf-8")
-    if os.name == "nt":
+    if studio_system.WINDOWS:
         return {"dpapi": base64.b64encode(_dpapi(raw, True)).decode("ascii")}
-    return {"plain": base64.b64encode(raw).decode("ascii")}
+    return {"plain": base64.b64encode(raw).decode("ascii")}   # base64 hides nothing: what keeps it is that nobody else may read the file
 
 
 def _open(entry):
     if entry.get("dpapi"):
+        if not studio_system.WINDOWS:
+            raise ValueError("sealed on another computer")   # the studio's folder was copied over from a PC: the key is asked for again
         return _dpapi(base64.b64decode(entry["dpapi"]), False).decode("utf-8")
     return base64.b64decode(entry.get("plain") or "").decode("utf-8")
 
@@ -107,7 +114,9 @@ def set_secret(settings, name, value):
         else:
             data.pop(name, None)
         tmp = SECRETS_FILE.with_name(SECRETS_FILE.name + ".studio-tmp")
-        tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        tmp.unlink(missing_ok=True)
+        with open(tmp, "w", encoding="utf-8", opener=lambda p, how: os.open(p, how, 0o600)) as f:   # this user's alone from the first moment on
+            f.write(json.dumps(data, indent=1) + "\n")
         os.replace(tmp, SECRETS_FILE)
         return bool(value)
 
@@ -234,7 +243,7 @@ def _version_key(text):
 
 def find_codex(settings):
     """Codex's program: the path given in Settings, else on PATH, the npm CLI, the Microsoft Store's Codex app, or
-    the standalone installer's places."""
+    the standalone installer's places; on a Mac also the one in the Codex app."""
     cand = []
     if settings.get("codex_path"):
         cand.append(Path(settings["codex_path"]))
@@ -249,6 +258,10 @@ def find_codex(settings):
     cand += [home / ".codex" / "bin" / "codex.exe", home / ".local" / "bin" / "codex.exe"]
     if os.environ.get("LOCALAPPDATA"):
         cand.append(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "codex" / "codex.exe")
+    if not studio_system.WINDOWS:   # a studio that wasn't started in a terminal may not have these on its PATH
+        cand += [Path(d) / "codex" for d in (home / ".local" / "bin", "/opt/homebrew/bin", "/usr/local/bin")]
+    if studio_system.MAC:   # the Codex app carries the program too
+        cand += [apps / app / "Contents" / "Resources" / "codex" for apps in (Path("/Applications"), home / "Applications") for app in ("Codex.app", "ChatGPT.app")]
     for c in cand:
         try:
             if c and c.is_file() and c.suffix.lower() not in (".ps1", ".sh"):
@@ -282,7 +295,7 @@ def codex_status(settings):
                                  errors="replace", stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).stdout.strip()[:60]
     except (OSError, subprocess.SubprocessError):
         version = ""
-    where = "the Codex app" if "WindowsApps" in str(exe) and "OpenAI.Codex" in str(exe) else ""
+    where = "the Codex app" if ("WindowsApps" in str(exe) and "OpenAI.Codex" in str(exe)) or ".app/Contents/" in str(exe) else ""
     return {"available": signed, "installed": True, "path": str(exe), "version": version, "from": where,
             "note": ("ready" + (" (%s)" % said if said else "")) if signed else "found, not signed in: sign in once",
             "signIn": "" if signed else '"%s" login' % exe, "install": "", "model": settings.get("codex_model") or ""}
@@ -354,7 +367,7 @@ def codex_turn(exe, settings, root, rules, prompt, job, resume=None, tools=(), f
     except OSError:
         pass
     proc = subprocess.Popen(cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE,
-                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW, start_new_session=True)   # see _kill_tree
     job["_proc"] = proc
     timed_out = threading.Event()
 
@@ -525,7 +538,7 @@ def own_llm_status(settings):
             out["note"] = "not set up: give the command that runs your model"
             return out
         try:
-            first = shlex.split(s["command"], posix=False)[0].strip('"')
+            first = studio_system.words(s["command"])[0]
         except (ValueError, IndexError):
             first = s["command"].split(" ")[0]
         found = shutil.which(first) or (first if Path(first).is_file() else "")
@@ -588,9 +601,8 @@ def start_own_llm(settings):
     if not cmd:
         raise RuntimeError("No start command is set for your LLM.")
     try:
-        args = [a.strip('"') for a in shlex.split(cmd, posix=False)]
-        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
+        subprocess.Popen(studio_system.words(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True, start_new_session=True)
     except (OSError, ValueError) as e:
         raise RuntimeError("The start command could not be run: %s" % e)
     return {"started": True}
@@ -697,7 +709,7 @@ def _ask(s, key, messages, tools, json_answer, timeout):
 def _ask_command(s, messages, timeout):
     """A local command: the whole conversation goes to it as plain text on stdin; its standard output is the answer."""
     try:
-        args = [a.strip('"') for a in shlex.split(s["command"], posix=False)]
+        args = studio_system.words(s["command"])
     except ValueError as e:
         raise RuntimeError("The command could not be read: %s" % e)
     parts = []
