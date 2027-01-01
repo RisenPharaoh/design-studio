@@ -14,7 +14,7 @@ The projects in the pictures are made up. The village fair comes with the studio
 
 ## What you need
 
-- Windows 10 or 11, a Mac, or Linux. Windows is where it is made and used every day. On a Mac and on Linux it is new: GitHub runs its tests there too (see [Tests](#tests)), but hardly anybody has worked with it there yet. If something doesn't work, please [say so](https://github.com/RisenPharaoh/design-studio/issues).
+- Windows 10 or 11, a Mac, or Linux. Windows is where it is made and used every day. On a Mac and on Linux it is new: GitHub runs its tests there too (see [Tests](#tests)), but nobody is known to have worked with it there yet. If something doesn't work, please [say so](https://github.com/RisenPharaoh/design-studio/issues).
 - Python 3.10 or newer, from [python.org](https://www.python.org/downloads/). Standard library only: nothing to `pip install` for the core.
   - **Windows:** `py -3` in the commands below is the newest Python 3 on your PC.
   - **Mac and Linux:** write `python3` where a command says `py -3`, and `/` for `\`. `python3 --version` says which one you have. The one from Apple's developer tools is too old (3.9).
@@ -27,7 +27,13 @@ The projects in the pictures are made up. The village fair comes with the studio
 
 ## Start it
 
-Press **Code › Download ZIP** on GitHub, unpack the ZIP and double-click `Start Design Studio.bat` (on a Mac `Start Design Studio.command`). Or, if you have Git, type this in PowerShell:
+Press **Code › Download ZIP** on GitHub and unpack the ZIP. Then:
+
+- **Windows:** double-click `Start Design Studio.bat`.
+- **Mac:** double-click `Start Design Studio.command`. The Mac may say that it can't check this file, because it came as a download. Then start the studio in the Terminal app: type `cd` and a space, drag the studio's folder into the window, press Return, type `python3 studio.py --open` and press Return again. Or, if you trust the file, let the Mac open it, as [Apple describes](https://support.apple.com/en-us/102445).
+- **Linux:** open a terminal in the unpacked folder and run `python3 studio.py --open`.
+
+Or, if you have Git, type this in PowerShell (on a Mac and on Linux in a terminal, with `python3` instead of `py -3`):
 
 ```
 git clone https://github.com/RisenPharaoh/design-studio.git
@@ -35,17 +41,9 @@ cd design-studio
 py -3 studio.py --open
 ```
 
-On a Mac and on Linux, in a terminal:
-
-```
-git clone https://github.com/RisenPharaoh/design-studio.git
-cd design-studio
-python3 studio.py --open
-```
-
 **No ZIP from Claude Design at hand?** Press **Try it with a sample** on the first screen. It brings in two made-up projects from `examples/sample`: a village fair with a poster, slides, a website and an animation, and the design system they follow, so you can look around, change them and start pages of your own.
 
-It listens only on this computer, at `http://127.0.0.1:8765/` (and, for taking pictures of pages, on one more port for each project), unless you turn on phone access. Projects live in `projects/` (not in git). To bring in a Claude Design export, paste its path into **Bring in a ZIP** at the top of the home page (the strip can be folded away, and stays folded), or:
+It listens only on this computer, at `http://127.0.0.1:8765/` (and, for taking pictures of pages, on one more port for each project), unless you turn on phone access. Projects live in `projects/` (not in git). To bring in a Claude Design export, paste its path into **Bring in a ZIP** at the top of the home page (the strip can be folded away, and stays folded). To copy a file's path, right-click the file: Windows has **Copy as path** there (Windows 10 only while you hold Shift), and a Mac has **Copy … as Pathname** while you hold Option. Or:
 
 ```
 py -3 studio.py --import "C:\path\to\Claude Design projects.zip"
@@ -53,7 +51,7 @@ py -3 studio.py --import "C:\path\to\Claude Design projects.zip"
 
 Is the ZIP from someone else? Read [What to trust](#what-to-trust) before you open its pages.
 
-On a Mac, Safari unpacks a ZIP by itself when it has loaded it, and puts the ZIP in the Trash. Then right-click the folder in Finder, choose **Compress**, and bring in the ZIP that this makes.
+On a Mac, Safari unpacks a ZIP by itself when it has downloaded it, and puts the ZIP in the Trash. Then right-click the folder in Finder, choose **Compress**, and bring in the ZIP that this makes.
 
 It reads a single project's download (its files right at the top of the ZIP), the hand-off bundle and other ZIPs with a `project/` folder per project, and folders you zipped yourself.
 
@@ -77,7 +75,7 @@ py -3 studio.py --projects trial\projects --import "trial\Sample designs.zip"
 py -3 studio.py --projects trial\projects --open
 ```
 
-**With a double-click.** On Windows, `Start Design Studio.bat` starts it with a console window; `launch.pyw` (run with `pythonw`) starts it hidden and opens it in its own app window, which is what a desktop shortcut should run. On a Mac, double-click `Start Design Studio.command`. If the Mac says that it can't check this file (it may, when the studio came as a ZIP), open Terminal, type `cd` and a space, drag the studio's folder into the window, press Return and run `python3 studio.py --open`.
+**With a double-click.** On Windows, `Start Design Studio.bat` starts it with a console window; `launch.pyw` (run with `pythonw`) starts it hidden and opens it in its own app window, which is what a desktop shortcut should run. On a Mac, `Start Design Studio.command` starts it in a Terminal window.
 
 **Hidden, on a Mac and on Linux:** `python3 launch.pyw` starts it in the background and opens it in its own app window. You can close the terminal then.
 
@@ -112,11 +110,11 @@ Every file an engine makes or changes records which engine and model did it: in 
 Open pages only in projects you trust, and pair only your own phones.
 
 - **Opening a page.** A design page is a small program. Once you open it, by clicking it or by using it as a template, it can do what you can do in the studio: read and change every project, change the settings and start programs on this PC. The same goes for an SVG picture you click in **Files**. Importing a ZIP and looking at a project's list of designs open nothing.
-- **Looking first.** **Files › Thumbs** makes a picture of every page without opening one. Then rest the mouse on a page's name in **Files** to see its picture; a click opens the page. While the studio only takes a page's picture (thumbnails, PDF, PowerPoint, PNG and what the AI is shown), the page can read its own project's files, read and change what its project's pages have saved, and use the internet and, if you set it up, the Claude API. It can't reach your other projects or the settings. So name a page's files relative to the page: files of another project, and some that are named with the studio's full address, show only in the editor. On Linux, 3D in these pictures is drawn by a part of Chrome (SwiftShader) that Google doesn't recommend for pages from strangers.
+- **Looking first.** **Files › Thumbs** makes a picture of every page without opening one. Then rest the mouse on a page's name in **Files** to see its picture; a click opens the page. While the studio only takes a page's picture (thumbnails, PDF, PowerPoint, PNG and what the AI is shown), the page can read its own project's files, read and change what its project's pages have saved, and use the internet and, if you set it up, the Claude API. It can't reach your other projects or the settings, or what a link in the project leads to outside it. So name a page's files relative to the page: files of another project, and some that are named with the studio's full address, show only in the editor. On Linux, the pictures that **Thumbs** makes show no 3D, because the part of Chrome that draws it there (SwiftShader) isn't recommended for pages from strangers. When you save or export a page, the studio does use that part.
 - **The AI.** It follows what a project's files say. When the studio runs Claude Code, its file tools change files only in the project, but read files anywhere. Commands and helper programs that you allow in your own Claude Code settings can do more. When the studio runs Claude Code, the settings, hooks, skills and helper programs in the project (in its `.claude` folder and `.mcp.json`) aren't used, because they can run programs. The `deny` and `ask` rules in those settings still hold, and the project's written rules (`CLAUDE.md`, `.claude/CLAUDE.md` and those in `.claude/rules` that aren't limited to certain files, or `AGENTS.md`) are still read. For the same reason, Codex isn't started in a project with something in its own `.codex` folder.
 - **Phones.** A paired phone can open and change every project and chat with the AI. The connection isn't encrypted, so use it only on your own Wi-Fi.
 - **Other websites** can't use the studio or show it inside their pages. The one exception: a page that knows a file's exact address can load a project's pictures, styles and scripts. A link to the studio that you click still opens it (from a PDF, after one more click).
-- **Programs on this computer** can use the studio, because it has no password.
+- **Programs on this computer** can use the studio, because it has no password. So can those of other people who are signed in to the computer at the same time. While the studio runs, they can change your projects, get the key of your own model and start programs in your name. So don't run it on a computer that others are working on, too.
 - **The key of your own model.** A program you run can read it, on every system. On Windows it is sealed besides: only your account on that PC can open it, so a copy of the file is of no use to anybody. On a Mac and on Linux the studio doesn't encrypt it. Your computer lets only you read the file (`studio-secrets.json`), but whoever gets at your disk or a backup has the key, unless those are encrypted (FileVault on a Mac). Most servers on your own computer need no key at all.
 
 ## Your brand
