@@ -343,6 +343,14 @@ class NothingIsLost(Editor):
         b.click(".foot", inside=True)
         self.assertEqual(b.state(), "No changes")
 
+    def test_a_change_outlives_a_slow_answer(self):   # on a busy PC it was given up after 1.5 seconds, though nobody had touched its part
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(1)")
+        b.js("(() => { const was = window.fetch; window.fetch = (u, o) => /api\\/file\\?/.test(String(u)) ? new Promise(r => setTimeout(r, 2500)).then(() => was(u, o)) : was(u, o); })()")
+        self.meanwhile(b, ("Free entry", "Free entry for all"))
+        b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, shown again", 14)
+
     def test_the_next_part_waits_for_the_change_before(self):   # a click while the page was being read again, and the first change came back onto what was selected then
         b, project = self.b, self.project()
         b.editor("Fair poster.html", project)

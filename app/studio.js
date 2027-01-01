@@ -2599,11 +2599,14 @@ html.__studio_text *{cursor:text!important}
   }
   function awaitKept(doc) {   // a script may draw it a moment later
     const k = S.kept, tries = [...doc.scripts].some(s => !s.hasAttribute('data-studio-injected')) ? [400, 1200, 3000, 8000] : [400, 1500];
-    if (k) tries.forEach((ms, i) => setTimeout(() => {
+    const look = (last, more) => {
       if (S.kept !== k || frame.contentDocument !== doc || S.previewing) return;
       restorePendingSel();
-      if (S.kept === k && i === tries.length - 1) keptGone();
-    }, ms));
+      if (S.kept !== k || !last) return;
+      if (more && !(S.text && S.text.doc === doc)) setTimeout(() => look(true, more - 1), 500);   // on a busy PC the answer that readText waits for takes longer
+      else keptGone();
+    };
+    if (k) tries.forEach((ms, i) => setTimeout(() => look(i === tries.length - 1, 40), ms));
   }
   async function keptBack() { for (let i = 0; i < 100 && S.kept && !S.previewing; i++) await new Promise(r => setTimeout(r, 100)); }   // the page is being read again
   function restorePendingSel() {
