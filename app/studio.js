@@ -2181,7 +2181,10 @@
       const doc = frame.contentDocument;
       if (S.ed && S.ed.el.ownerDocument !== doc) { keepEd(); S.ed = null; }   // Back or Forward read it again by themselves
       attachFrame();
-      if (S.sel && S.sel.ownerDocument !== doc) S.sel = null;   // it went with the page that was here before
+      if (S.sel && S.sel.ownerDocument !== doc) {   // it went with the page that was here before. (Read twice in a row, and the first of them has it already)
+        if (!S.pendingSel) S.pendingSel = selKey(S.sel);
+        S.sel = null;
+      }
       restorePendingSel();   // (a page that Claude Design's runtime draws has its parts later: __dc_booted)
       S.text = null;
       if (!S.previewing) { readText(doc); awaitKept(doc); }
@@ -2556,14 +2559,15 @@ html.__studio_text *{cursor:text!important}
   const partsOf = (doc, tag) => [...doc.getElementsByTagName(tag)].filter(e => !e.closest('#__studio_layer'));
   const seatOf = el => { const parts = partsOf(el.ownerDocument, el.tagName); return { kind: el.tagName, words: norm(el.textContent || ''), nth: parts.indexOf(el), of: parts.length }; };
   const seats = new WeakMap();   // of the parts that were selected
+  const savedOf = doc => { const tag = doc.querySelector('script[data-studio-injected]'); return (tag && tag.dataset.saved) || null; };   // which version of the file the page was made of
   function placeOf(el, seat = seatOf(el)) {   // seat: which one it was on the page, while it was there
     const src = S.text && S.text.doc === el.ownerDocument ? S.text.src : null, loc = src !== null ? edLocate(src, el) : null;
-    return { src, ...seat, s: loc ? loc.s : -1, e: loc ? loc.e : -1 };
+    return { src, saved: savedOf(el.ownerDocument), ...seat, s: loc ? loc.s : -1, e: loc ? loc.e : -1 };
   }
   // That part in the page as it is now. null: it can't be told which it is; undefined: it is not there yet
   function partNow(was, doc) {
     const now = S.text.src, parts = partsOf(doc, was.kind), same = e => !!e && norm(e.textContent || '') === was.words, nth = parts.length === was.of && same(parts[was.nth]) ? parts[was.nth] : undefined;
-    if (was.src === null) return null;
+    if (was.src === null) return was.saved && was.saved === savedOf(doc) ? nth : null;   // the file had not been read yet: it has to be the same version of it
     if (was.s < 0) return was.src === now ? nth : null;   // a script makes it: known only in a page that is the same
     const at = follow(was.src, now, was.s, was.e);
     if (at < 0) return null;
@@ -3811,11 +3815,12 @@ html.__studio_text *{cursor:text!important}
     refreshBoxes(); edStatus();
   }
   function edDiscard(quiet) {
+    S.drops = (S.drops || 0) + 1;   // an Apply that still waits for its turn has nothing to write any more
     if (S.kept && !quiet) { S.kept = null; if (!S.sel) renderEdit(); toast('Edits discarded'); return; }   // the page is being read again, and comes without them
     if (!S.ed) return;
     const el = S.ed.el;
     if (S.ed.orig === null) el.removeAttribute('style'); else el.setAttribute('style', S.ed.orig);
-    Object.keys(S.ed.origAttrs).forEach(a => { const v = S.ed.origAttrs[a]; if (v === null) el.removeAttribute(a); else el.setAttribute(a, v); });
+    Object.entries({ ...S.ed.origAttrs, ...S.ed.wrote }).forEach(([a, v]) => { if (v === null) el.removeAttribute(a); else el.setAttribute(a, v); });
     S.ed.changes = {}; S.ed.attrs = {};
     refreshBoxes();
     if (!quiet) { renderEdit(); toast('Edits discarded'); }
@@ -3849,7 +3854,9 @@ html.__studio_text *{cursor:text!important}
     if (!at) return null;
     // The page has as many of its kind as the file, so it is the one in its place there. Unless a script made it: then its words are others, and nothing else says it is the same
     const open = src.slice(at.s, openTagEnd(src, at.s)), says = a => { const m = new RegExp('\\s' + a + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i').exec(open); return m ? decode(m[1] || m[2] || m[3] || '') : ''; };
-    const alike = a => says(a) === (n.getAttribute(a) || ''), there = segsIn(ix, src, at.k, ix.end[at.k]).map(x => norm(x.text)).filter(Boolean).join('\n');
+    // what the file can have there: a new address is not in it before it is applied, and the one that was written last may be
+    const ed = S.ed && S.ed.el === n ? S.ed : { attrs: {} }, can = a => [a in ed.attrs ? ed.origAttrs[a] : n.getAttribute(a)].concat(ed.wrote && a in ed.wrote ? ed.wrote[a] : []);
+    const alike = a => can(a).some(v => says(a) === (v || '')), there = segsIn(ix, src, at.k, ix.end[at.k]).map(x => norm(x.text)).filter(Boolean).join('\n');
     if (texts.map(norm).filter(Boolean).join('\n') === there) return there || (alike('id') && alike('src')) ? at : null;
     return (says('id') || says('class')) && alike('id') && alike('class') ? at : null;   // (a number that counts up)
   }
@@ -3859,16 +3866,28 @@ html.__studio_text *{cursor:text!important}
     return -1;
   }
   let applying = null;
-  function edApply() { return applying || (applying = edWrite().finally(() => { applying = null; })); }   // (a double click is one)
-  async function edWrite() {
+  const edPart = () => { const now = S.ed || S.kept; return now && (now.of || now); };   // the part, also when the page has been read again
+  // What is written is what was shown when Apply was pressed, not what is changed by the time its turn comes: it waits until the one before
+  // is written. A double click is one
+  function edApply() {
+    const now = S.ed || S.kept, part = edPart(), want = now && { ch: { ...now.changes }, at: { ...now.attrs }, drops: S.drops }, what = JSON.stringify(want), before = applying;
+    if (before && before.part === part && before.what === what) return before.done;
+    const me = applying = { part, what }, turn = () => (edPart() === part ? edWrite(want) : undefined);   // (unless another part is at hand by then)
+    return me.done = (before ? before.done.then(turn, turn) : edWrite(want)).finally(() => { if (applying === me) applying = null; });
+  }
+  async function edWrite(want) {
     if (S.kept && await keptWaits()) return;   // the page is being read again: as soon as the change is back
-    if (!edDirty()) return;
-    const project = S.project, path = S.path, ed = S.ed, el = ed.el, ch = { ...ed.changes }, at = { ...ed.attrs };
+    if (!edDirty() || S.drops !== want.drops) return;
+    const left = (all, of) => Object.fromEntries(Object.entries(of).filter(([k]) => k in all));   // (the one before has written some of it)
+    const project = S.project, path = S.path, ed = S.ed, el = ed.el, ch = left(ed.changes, want.ch), at = left(ed.attrs, want.at);
+    if (!Object.keys(ch).length && !Object.keys(at).length) return;
     const vals = Object.values(ch).concat(Object.values(at)).filter(v => v != null);
+    const mine = e => e && (e === ed || e.of === (ed.of || ed));   // this change, also when the page has been read again
     if (vals.some(v => /\{\{|\}\}|"/.test(v) && !/^[^"]*$/.test(v.replace(/"/g, '')))) { toast('A value contains characters the file cannot hold; use Apply via Claude.', true); return; }
     try {
       const cur = await api('file?' + qs({ project, path }));
-      if (S.ed !== ed) return S.project === project && S.path === path ? edWrite() : undefined;   // the page was read again meanwhile
+      if (S.ed !== ed) return S.project === project && S.path === path && (mine(S.ed) || mine(S.kept)) ? edWrite(want) : undefined;   // the page was read again meanwhile. Or the change was dropped
+      if (S.drops !== want.drops) return;
       const src = cur.content, was = ed.place;
       let loc = null;
       if (was && was.src !== null && was.s >= 0 && was.src !== src) {   // the file was changed, and the page is not read again yet
@@ -3895,9 +3914,9 @@ html.__studio_text *{cursor:text!important}
       if (S.project !== project || S.path !== path) return;
       S.mtime = String(r.mtime); S.source = out; renderCode(); if (S.rightTab === 'history') renderHistory();
       // What is in the file now is no change any more, but what was changed while it was written is. The page may have been read again meanwhile, or be about to
-      const mine = e => e && (e === ed || e.of === (ed.of || ed)), now = mine(S.ed) ? S.ed : mine(S.kept) ? S.kept : null;
+      const now = mine(S.ed) ? S.ed : mine(S.kept) ? S.kept : null;
       const rest = (all, done) => Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== done[k]));
-      if (now) { now.changes = rest(now.changes, ch); now.attrs = rest(now.attrs, at); }
+      if (now) { now.changes = rest(now.changes, ch); now.attrs = rest(now.attrs, at); now.wrote = { ...now.wrote, ...at }; }
       if (now && now === S.kept && !Object.keys(now.changes).length && !Object.keys(now.attrs).length && !(now.field && now.field.more)) S.kept = null;
       if (S.ed === ed) { ed.orig = el.getAttribute('style'); ed.place = null; S.pendingSel = selKey(el); }
       toast('Edits applied to the page');
@@ -4376,13 +4395,16 @@ html.__studio_text *{cursor:text!important}
   $('#codeRevert').onclick = () => { S.codeDirty = false; renderCode(); };
   async function saveCode() {
     if (!S.path || S.source == null) return;
-    const content = $('#codeArea').value;
+    const content = $('#codeArea').value, { project, path, openTok } = S;
     try {
       // Against the version the edits started from: if the file changed since (Claude, another save), the server says so.
-      const r = await api('file', { project: S.project, path: S.path, content, label: 'Code edit', baseMtime: S.codeBase || S.mtime });
-      S.mtime = String(r.mtime); S.source = content; S.codeDirty = false; renderCode();
-      if (isHtml(S.path)) reloadFrame();
+      const r = await api('file', { project, path, content, label: 'Code edit', baseMtime: S.codeBase || S.mtime });
       toast('Saved');
+      if (S.project !== project || S.path !== path || S.openTok !== openTok) return;   // another file is open by now, or this one once more
+      S.mtime = S.codeBase = String(r.mtime); S.source = content;
+      S.codeDirty = S.codeDirty && $('#codeArea').value !== content;   // what was typed meanwhile is not in the file yet. (After Revert, nothing is waiting)
+      renderCode();
+      if (isHtml(path)) reloadFrame();
     } catch (e) { toast(e.message, true); }
   }
   async function refreshSource() {
@@ -4693,8 +4715,8 @@ html.__studio_text *{cursor:text!important}
         const r = await api('mtime?' + qs({ project: S.project, path: S.path }));
         if (S.mtime && r.mtime !== S.mtime) {
           S.mtime = r.mtime;
+          await refreshSource();   // (it leaves code that is not saved as it is)
           if (S.codeDirty) toast('The file changed on disk. Your unsaved code edits were kept; Revert to see the new version.', true);
-          else await refreshSource();
           if (isHtml(S.path)) {
             reloadFrame();
             api('thumbnail', { project: S.project, path: S.path, background: true }).catch(() => {});

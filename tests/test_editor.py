@@ -27,7 +27,8 @@ class Hands(Browser):
     VK = dict(Browser.VK, **{"z": 90, "y": 89, "a": 65, "n": 78, "c": 67, "Delete": 46, "ArrowRight": 39, " ": 32})
 
     def middle(self, css, inside=False):
-        """Where the middle of the first element that matches is in the window. inside: of the page that is open in the editor."""
+        """Where the middle of the first element that matches is in the window. inside: of the page that is open in the editor, which may just be read again."""
+        self.wait("(d => d && d.querySelector(%s))(%s)" % (json.dumps(css), "document.querySelector('#frame').contentDocument" if inside else "document"), "something that matches " + css, 20)
         return self.js("""(() => {
           const f = document.querySelector('#frame'), e = (%s ? f.contentDocument : document).querySelector(%s);
           if (!e) throw new Error('nothing matches ' + %s);
@@ -361,6 +362,20 @@ class NothingIsLost(Editor):
         b.js("(() => { const was = window.__fetch = window.__fetch || window.fetch; window.fetch = (u, o) => %d && new RegExp(%s).test(String(u)) ? new Promise(r => setTimeout(r, %d)).then(() => was(u, o)) : was(u, o); })()"
              % (ms, json.dumps(what), ms))
 
+    @staticmethod
+    def hold(b, what=r"/api/file\?"):
+        """From now on these requests wait until let_go: what is done in between doesn't depend on how fast the computer is."""
+        b.js("(() => { const was = window.__fetch = window.__fetch || window.fetch, go = new Promise(r => { window.__go = r; }); window.__held = 0;"
+             " window.fetch = (u, o) => new RegExp(%s).test(String(u)) ? (window.__held++, go.then(() => was(u, o))) : was(u, o); })()" % json.dumps(what))
+
+    @staticmethod
+    def held(b):
+        b.wait("window.__held", "the request that is held")
+
+    @staticmethod
+    def let_go(b):
+        b.js("window.fetch = window.__fetch; window.__go()")
+
     def reload(self, b):
         b.js("document.querySelector('#frame').contentDocument.__old = true; document.querySelector('#reloadBtn').click()")
         b.wait("(() => { const d = document.querySelector('#frame').contentDocument; return d && !d.__old && d.getElementById('__studio_layer'); })()", "the page, read again")
@@ -455,13 +470,14 @@ class NothingIsLost(Editor):
         b, project = self.b, self.project()
         b.editor("Fair poster.html", project)
         self.change(b, "li:nth-child(1)")
-        self.slowly(b, 12500)
+        self.hold(b)
         self.reload(b)
         b.js("document.querySelector('#quitBtn').click()")
         self.assertIn("not saved yet", b.js("document.querySelector('#modalBody').textContent"))
         b.button("Quit", "#modal")
         b.wait("/still being read/.test(document.querySelector('#toasts').textContent)", "a word about it", 20)
         self.assertEqual(call("GET", "/api/ping")["app"], "design-studio", "it still runs")
+        self.let_go(b)
         b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, shown again", 20)
 
     def test_the_next_part_waits_for_the_change_before(self):   # a click while the page was being read again, and the first change came back onto what was selected then
@@ -488,6 +504,246 @@ class NothingIsLost(Editor):
         b.words("#map")
         b.click("#edApply")
         self.until(lambda: 'href="new.html#map"' in self.there(), "it in the file")
+
+    def test_another_picture(self):   # its new address could never be applied: the file was searched for a picture that has it already
+        box = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="%s"/></svg>'
+        b, project = self.b, self.project(**{"Fair poster.html": SHEET.replace("<ul>", '<img src="red.svg" alt="A box" width="120" height="80">\n<ul>'), "red.svg": box % "red", "blue.svg": box % "blue"})
+        b.editor("Fair poster.html", project)
+        self.change(b, "img", press=None)
+        b.js("(() => { const s = [...document.querySelectorAll('#pane-edit select')].find(x => [...x.options].some(o => o.value === 'blue.svg')); s.value = 'blue.svg'; s.dispatchEvent(new Event('change')); })()")
+        self.assertEqual(b.state(), "1 change shown, not applied")
+        b.click("#edApply")
+        self.until(lambda: 'src="blue.svg"' in self.there(), "it in the file")
+        self.assertEqual((b.dialog(), re.findall("<img [^>]*>", self.there())), ("", ['<img alt="A box" width="120" height="80" src="blue.svg">']))
+
+    BOX = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="%s"/></svg>'
+
+    def with_pictures(self):
+        b, project = self.b, self.project(**{"Fair poster.html": SHEET.replace("<ul>", '<img src="red.svg" alt="A box" width="120" height="80">\n<ul>'), **{c + ".svg": self.BOX % c for c in ("red", "blue", "green")}})
+        b.editor("Fair poster.html", project)
+        self.change(b, "img", press=None)
+        return b
+
+    def picture(self, b, name):
+        b.js("(n => { const s = [...document.querySelectorAll('#pane-edit select')].find(x => [...x.options].some(o => o.value === n)); s.value = n; s.dispatchEvent(new Event('change')); })(%s)" % json.dumps(name))
+
+    def test_another_picture_and_then_something_else(self):   # the picture was written, and then it was "not found once in the source"
+        b = self.with_pictures()
+        self.picture(b, "blue.svg")
+        b.js("[...document.querySelectorAll('#pane-edit button')].find(x => x.textContent.trim() === 'Duplicate element').click()")
+        self.assertEqual(b.dialog(), "Save your edits?")
+        b.button("Apply", "#modal")
+        self.until(lambda: self.there().count('src="blue.svg"') == 2, "the picture twice in the file")
+        self.assertEqual(b.dialog(), "")
+
+    def test_another_picture_while_the_last_one_is_written(self):   # "The studio could not write this change itself"
+        b = self.with_pictures()
+        self.hold(b, "/api/file$")
+        self.picture(b, "blue.svg")
+        b.js("document.querySelector('#edApply').click()")
+        self.held(b)
+        self.picture(b, "green.svg")
+        b.js("document.querySelector('#edApply').click()")
+        self.let_go(b)
+        self.until(lambda: 'src="green.svg"' in self.there(), "the last one in the file")
+        time.sleep(1.5)
+        self.assertEqual((b.dialog(), b.state()), ("", "No changes"))
+
+    def test_another_picture_that_a_script_has_moved(self):   # the one that stands in its place in the file has the new address already, and is another picture
+        two = '<section><img src="red.svg" alt="One" width="120" height="80"><img src="blue.svg" alt="Two" width="120" height="80"></section>\n<script>document.querySelector("section").append(document.querySelector("img"))</script>\n<ul>'
+        b, project = self.b, self.project(**{"Fair poster.html": SHEET.replace("<ul>", two), **{c + ".svg": self.BOX % c for c in ("red", "blue")}})
+        b.editor("Fair poster.html", project)
+        self.change(b, "img[alt=Two]", press=None)
+        self.picture(b, "red.svg")
+        b.js("document.querySelector('#edApply').click()")
+        b.wait("!document.querySelector('#modal').hidden || /applied/.test(document.querySelector('#toasts').textContent)", "an answer", 15)
+        self.assertEqual((b.dialog(), b.state()), ("Apply via Claude", "1 change shown, not applied"))
+
+    def test_apply_writes_what_was_shown_when_it_was_pressed(self):   # what was changed after it, and never applied, was written along with it, also after Discard
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        apply, li = "document.querySelector('#edApply').click()", r'<li style="([^"]*)">Cakes and jam</li>'
+        self.change(b, "li:nth-child(1)")
+        self.hold(b, "/api/file$")
+        b.js(apply)
+        self.held(b)
+        b.button("AA", "#pane-edit")
+        b.js(apply)
+        b.button("Underline", "#pane-edit")
+        self.let_go(b)
+        self.until(lambda: "uppercase" in self.there(), "the second in the file")
+        time.sleep(2.5)
+        self.assertEqual((re.findall(li, self.there()), b.state()), (["font-style: italic; text-transform: uppercase;"], "1 change shown, not applied"))
+        b.click("#edDiscard")
+        self.hold(b)   # while the first one still reads the file, and with another one that waits: neither is written after Discard
+        b.button("Underline", "#pane-edit")
+        b.js(apply)
+        self.held(b)
+        b.button("Strike", "#pane-edit")
+        b.js(apply)
+        b.js("document.querySelector('#edDiscard').click()")
+        b.button("Strike", "#pane-edit")
+        self.let_go(b)
+        time.sleep(2.5)
+        self.assertEqual((re.findall(li, self.there()), b.state()), (["font-style: italic; text-transform: uppercase;"], "1 change shown, not applied"))
+
+    def test_apply_writes_what_it_was_pressed_for(self):   # while it read the file, another part's change took the place of the first, and was written
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+
+        def to(css):   # to another part, without the change
+            b.click(css, inside=True)
+            self.assertEqual(b.dialog(), "Save your edits?")
+            b.button("Discard", "#modal")
+            b.wait("%s && document.querySelector('#modal').hidden" % self.framed(css), "that part, selected")
+            b.button("Italic", "#pane-edit")
+        self.change(b, "li:nth-child(1)")
+        self.hold(b)
+        b.js("document.querySelector('#edApply').click()")
+        self.held(b)
+        to(".foot")
+        self.let_go(b)
+        time.sleep(3)
+        self.assertEqual((self.there(), b.state(), b.dialog()), (SHEET, "1 change shown, not applied", ""))
+        self.hold(b, "/api/file$")   # and while the first is being written, the second one's turn comes after it
+        b.js("document.querySelector('#edApply').click()")
+        self.held(b)
+        to("li:nth-child(1)")
+        b.js("document.querySelector('#edApply').click()")
+        self.let_go(b)
+        self.until(lambda: self.there().count("font-style: italic") == 2, "both in the file")
+        self.assertEqual(b.dialog(), "")
+
+    def test_apply_waits_its_turn(self):   # what was changed after the first Apply, and applied while that one was at work, stayed as it was, without a word
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        apply, li = "document.querySelector('#edApply').click()", r'<li style="([^"]*)">Cakes and jam</li>'
+        self.change(b, "li:nth-child(1)")
+        self.hold(b, "/api/file$")
+        b.js(apply)
+        self.held(b)
+        b.button("AA", "#pane-edit")
+        b.js(apply)
+        self.let_go(b)
+        self.until(lambda: re.findall(li, self.there()) == ["font-style: italic; text-transform: uppercase;"], "both changes of the part in the file")
+        b.wait("(document.querySelector('#edState') || {}).textContent === 'No changes'", "the tab without them")
+        time.sleep(1.5)   # (the page is read again after each of the two)
+        self.assertEqual(b.state(), "No changes", "and the part is still selected")
+        was = self.there()   # three parts: the third one's change is not written in the second one's turn
+        self.hold(b, "/api/file$")
+        for css in (".foot", "li:nth-child(2)", "li:nth-child(3)"):
+            b.click(css, inside=True)
+            if css != ".foot":
+                self.assertEqual(b.dialog(), "Save your edits?", css)
+                b.button("Discard", "#modal")
+            b.wait("%s && document.querySelector('#modal').hidden" % self.framed(css), "that part, selected")
+            b.button("Italic", "#pane-edit")
+            if css != "li:nth-child(3)":
+                b.js(apply)
+                self.held(b)
+        self.let_go(b)
+        self.until(lambda: self.there() != was, "the first in the file")
+        time.sleep(3)
+        self.assertEqual((self.there().replace(' style="font-style: italic;">Free', '>Free'), b.state()), (was, "1 change shown, not applied"))
+
+    def test_a_page_that_is_read_twice_in_a_row(self):   # as after two changes: the selection went with the first of the two, and the Edit tab was empty
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        self.change(b, "li:nth-child(2)", press=None)
+        b.js("""(() => { const f = document.querySelector('#frame'), again = () => document.querySelector('#reloadBtn').click(); window.__read = 0;
+          f.addEventListener('load', () => { window.__read++; }); f.addEventListener('load', again, { capture: true, once: true }); again(); })()""")
+        b.wait("window.__read === 2", "the page, read twice")
+        b.wait("(document.querySelector('#edState') || {}).textContent === 'No changes'", "the Edit tab with the part", 10)
+        self.assertTrue(b.js(self.framed("li:nth-child(2)")))
+
+    def test_reload_before_the_file_was_read(self):   # "The page was changed there meanwhile", it said, and nobody had
+        b, project = self.b, self.project(**{"Other.html": SHEET})
+        b.editor("Other.html", project)
+        self.slowly(b, 5000)
+        b.open("Fair poster")
+        self.change(b, "li:nth-child(1)")
+        self.reload(b)
+        b.wait("(document.querySelector('#edState') || {}).textContent === '1 change shown, not applied' && %s === 'italic'" % self.ITALIC, "the change, shown again", 20)
+        self.assertEqual(b.toasts(), "")
+
+    def test_code_that_is_typed_while_a_save_runs(self):   # "Saved", it said, and the code was as it had been sent
+        b, project = self.b, self.project(**{"Other.html": SHEET.replace("Free entry", "Another page")})
+        b.editor("Fair poster.html", project)
+        b.tab("code")
+        code, save = "document.querySelector('#codeArea').value", "document.querySelector('#codeSave').click()"
+        b.wait("/Free entry/.test(%s)" % code, "the code")
+        b.js("(a => { a.focus(); a.setSelectionRange(0, 0); })(document.querySelector('#codeArea'))")
+        b.words("<!-- one -->")
+        self.hold(b, "/api/file$")
+        b.js(save)
+        b.words("<!-- two -->")
+        self.let_go(b)
+        self.until(lambda: self.there().startswith("<!-- one --><!doctype"), "the first in the file")
+        b.wait("document.querySelector('#toasts').textContent.includes('Saved')", "the word about it")
+        time.sleep(0.5)
+        self.assertEqual(b.js("[%s.slice(0, 25), document.querySelector('#codeState').textContent]" % code), ["<!-- one --><!-- two --><", "Unsaved changes"])
+        self.hold(b, "/api/file$")
+        b.js(save)   # and another page is opened before it is done
+        b.js("[...document.querySelectorAll('#pageList .pl-item')].find(x => x.querySelector('.pl-name').textContent.trim() === 'Other').click()")
+        self.assertEqual(b.dialog(), "Unsaved code")
+        b.button("Leave", "#modal")
+        b.wait("/Another page/.test(%s)" % code, "the other page's code")
+        self.let_go(b)
+        self.until(lambda: self.there().startswith("<!-- one --><!-- two --><!doctype"), "both in the file")
+        time.sleep(1.5)
+        self.assertIn("Another page", b.js(code), "that page keeps its own")
+
+    def test_code_while_the_file_changes(self):   # the next save took back what was in the file by then, without a word
+        b, project = self.b, self.project(**{"Other.html": SHEET.replace("Free entry", "Another page")})
+        b.editor("Fair poster.html", project)
+        b.tab("code")
+        code, save = "document.querySelector('#codeArea').value", "document.querySelector('#codeSave').click()"
+
+        def types(words):
+            b.js("(a => { a.focus(); a.setSelectionRange(0, 0); })(document.querySelector('#codeArea'))")
+            b.words(words)
+
+        def opens(page, entry):
+            b.js("[...document.querySelectorAll('#pageList .pl-item')].find(x => x.querySelector('.pl-name').textContent.trim() === %s).click()" % json.dumps(page))
+            if b.dialog():
+                b.button("Leave", "#modal")
+            b.wait("new RegExp(%s).test(%s)" % (json.dumps(entry), code), "that page's code")
+        b.wait("/Free entry/.test(%s)" % code, "the code")
+        types("<!-- one -->")
+        self.hold(b, "/api/file$")   # away and back while it is being saved
+        b.js(save)
+        opens("Other", "Another page")
+        opens("Fair poster", "Free entry")
+        self.let_go(b)
+        b.wait("%s.startsWith('<!-- one -->')" % code, "what was saved", 15)
+        self.assertNotEqual(b.js("document.querySelector('#codeState').textContent"), "Unsaved changes")
+        types("<!-- two -->")   # another program saves the file, and Revert shows what it has in it now
+        time.sleep(0.2)
+        (self.folder / "Fair poster.html").write_text("<!-- three -->" + SHEET, encoding="utf-8")
+        b.wait("/Revert to see the new version/.test(document.querySelector('#toasts').textContent)", "the word about it", 15)
+        self.assertTrue(b.js("%s.startsWith('<!-- two -->')" % code), "what was typed is still there")
+        b.js("document.querySelector('#codeRevert').click()")
+        self.assertTrue(b.js("%s.startsWith('<!-- three -->')" % code))
+        types("<!-- four -->")
+        b.js(save)
+        self.until(lambda: self.there().startswith("<!-- four --><!-- three --><!doctype"), "both in the file")
+
+    def test_revert_while_the_code_is_saved(self):   # the text from before came back as "Unsaved changes", and the next save took back what was saved
+        b, project = self.b, self.project()
+        b.editor("Fair poster.html", project)
+        b.tab("code")
+        code = "document.querySelector('#codeArea').value"
+        b.wait("/Free entry/.test(%s)" % code, "the code")
+        b.js("(a => { a.focus(); a.setSelectionRange(0, 0); })(document.querySelector('#codeArea'))")
+        b.words("<!-- one -->")
+        self.hold(b, "/api/file$")
+        b.js("document.querySelector('#codeSave').click()")
+        self.held(b)
+        b.js("document.querySelector('#codeRevert').click()")
+        self.let_go(b)
+        b.wait("%s.startsWith('<!-- one -->')" % code, "what was saved", 15)
+        self.assertNotEqual(b.js("document.querySelector('#codeState').textContent"), "Unsaved changes")
+        self.assertTrue(self.there().startswith("<!-- one --><!doctype"))
 
     def test_a_number_that_is_being_typed(self):   # the letters after it were shortcuts, and the size stayed at its first digit
         b, project = self.b, self.project()
