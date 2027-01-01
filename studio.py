@@ -11,11 +11,13 @@ exports. AI edits go through one of five engines (see studio_ai.py).
 Run:   py -3 studio.py            (then open http://127.0.0.1:8765)
        py -3 studio.py --open     (opens the browser too)
 Import a Claude Design export:  py -3 studio.py --import "C:\\path\\Claude Design projects.zip"
+On a Mac and on Linux it is python3 instead of py -3.
 
 Python 3.10+, standard library only. Listens on 127.0.0.1 only, unless phone access is on.
 """
 import argparse
 import difflib
+import errno
 import html
 import io
 import json
@@ -23,11 +25,12 @@ import mimetypes
 import os
 import re
 import shutil
+import socketserver
 import sys
 import threading
 import time
+import unicodedata
 import uuid
-import webbrowser
 import zipfile
 import zlib
 from collections import Counter, deque
@@ -37,6 +40,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import studio_brand  # noqa: E402 - the house brand's own text and starter page
+import studio_system  # noqa: E402 - what differs between Windows, a Mac and Linux
 import studio_text  # noqa: E402 - how the text files of a project are read and written
 
 ROOT = Path(__file__).resolve().parent
@@ -49,7 +53,7 @@ DEFAULT_SETTINGS = {
     "projects_dir": "projects",
     "port": 8765,
     "engine": "auto",            # auto | claude-code | api | queue | codex | own-llm (the home page's Settings tab)
-    "claude_path": "",           # optional: full path to claude.exe
+    "claude_path": "",           # optional: full path to claude.exe (claude on a Mac and on Linux; so below for codex)
     "model": "claude-opus-5-5",
     "effort": "high",
     "rules_files": [],           # extra rule files sent with every AI edit
@@ -117,6 +121,8 @@ def clean_setting(key, value):
         value = value.strip().strip('"')
         if key == "codex_model":
             value = studio_engines.model_name(value)
+        elif value:
+            value = studio_system.typed_path(value)
     elif key in ("show_claude_pictures", "check_after_edit"):
         value = bool(value)
     elif key == "check_rounds":
@@ -183,8 +189,8 @@ def safe_path(project, rel, must_exist=True):
 
 
 def in_studio_dir(rel):
-    """Whether a project-relative path is inside the studio's own .studio folder (any letter case: Windows ignores it)."""
-    return any(part.lower() == STUDIO_DIR for part in Path((rel or "").replace("\\", "/")).parts)
+    """Whether a project-relative path is inside the studio's own .studio folder (any letter case: Windows and a Mac ignore it)."""
+    return any(part.casefold() == STUDIO_DIR for part in Path((rel or "").replace("\\", "/")).parts)
 
 
 def file_path(project, rel, must_exist=True):
@@ -332,13 +338,13 @@ def tree(project):
     root = project_root(project)
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted([n for n in dirnames if n != STUDIO_DIR and not n.endswith(".studio-tmp")],
+        dirnames[:] = sorted([n for n in dirnames if n != STUDIO_DIR and not studio_system.passing(n)],
                              key=str.lower)
         rel_dir = Path(dirpath).relative_to(root).as_posix()
         if rel_dir == ".":
             rel_dir = ""
         for n in sorted(filenames, key=str.lower):
-            if n.endswith(".studio-tmp"):
+            if studio_system.passing(n):
                 continue
             p = Path(dirpath) / n
             st = p.stat()
@@ -793,7 +799,6 @@ def open_page_window(project, rel, query=None):
     """Open a page full size in its own window (Edge or Chrome in app mode, as the studio itself opens), to use it
     rather than edit it: a planner, a form, a tool. Only the project's own pages; query is a plain ?key=value list.
     STUDIO_NO_WINDOWS (the tests) makes it say what it would open instead."""
-    import subprocess
     import studio_render
     p = file_path(project, rel)
     if p.suffix.lower() not in (".html", ".htm"):
@@ -809,8 +814,7 @@ def open_page_window(project, rel, query=None):
     b = studio_render.find_browser(SETTINGS)
     if not b:
         return {"opened": False, "url": url}
-    subprocess.Popen([b, "--app=" + url, "--window-size=1500,950"], close_fds=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    studio_system.show(b, url, window=True)
     return {"opened": True, "url": url}
 
 
@@ -819,7 +823,7 @@ def export_zip(project):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(root.rglob("*")):
-            if f.is_file() and STUDIO_DIR not in f.relative_to(root).parts and not f.name.endswith(".studio-tmp"):
+            if f.is_file() and STUDIO_DIR not in f.relative_to(root).parts and not studio_system.passing(f.name):
                 z.write(f, "project/" + f.relative_to(root).as_posix())
     return buf.getvalue()
 
@@ -1230,7 +1234,7 @@ def export_handoff(project, rel):
         lines += ["", "## Brand rules", "", studio_brand.HANDOFF_RULES]
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for p in root.rglob("*"):
-                if not p.is_file() or STUDIO_DIR in p.relative_to(root).parts:
+                if not p.is_file() or STUDIO_DIR in p.relative_to(root).parts or studio_system.passing(p.name):
                     continue
                 r = p.relative_to(root).as_posix()
                 if p.suffix.lower() in (".html", ".htm") and r != rel_of(project, page):
@@ -1822,20 +1826,26 @@ def _zip_projects(z):
     return projects, left
 
 
+def _as_one(name):
+    """Two names that are the same here are one file on Windows and on a Mac: to both, "Logo.svg" is "logo.svg". To a Mac an é is also an e
+    with its accent after it. Linux could keep all of them apart, but a project is to have the same names wherever it goes."""
+    return (unicodedata.normalize("NFC", name) if studio_system.MAC else name).lower()
+
+
 def _own_names(wanted, used=(), ext=r"$"):
     """A name of its own for each of the names wanted: that one where it is free, else "name (2)", "name (3)"... with the
-    number before what `ext` matches. Compared in lower case: Windows sees "Logo.svg" and "logo.svg" as one file."""
+    number before what `ext` matches. Which ones are taken for the same: _as_one."""
     used, out = set(used), {}
     for i, name in enumerate(wanted):   # everyone who can have their name gets it before any number is given out
-        if name.lower() not in used:
-            used.add(name.lower())
+        if _as_one(name) not in used:
+            used.add(_as_one(name))
             out[i] = name
     for i, name in enumerate(wanted):
         if i not in out:
             cut, n = re.search(ext, name).start(), 2
-            while (new := "%s (%d)%s" % (name[:cut], n, name[cut:])).lower() in used:
+            while _as_one(new := "%s (%d)%s" % (name[:cut], n, name[cut:])) in used:
                 n += 1
-            used.add(new.lower())
+            used.add(_as_one(new))
             out[i] = new
     return [out[i] for i in range(len(wanted))]
 
@@ -1849,14 +1859,20 @@ def import_zip(zip_path):
     renamed  {"from", "to"}: projects and files saved under another name; the pages still link to the old one
     failed   {"name", "why"}: projects that could not be unpacked; the others still come in
     left     files that are in no project"""
-    zp = Path(zip_path)
+    zp = Path(studio_system.typed_path(zip_path))
+    if not studio_system.WINDOWS and zip_path.strip() and zp.is_dir():
+        raise StudioError("That is a folder, and the studio brings in ZIPs." + (" Safari unpacks a ZIP by itself when it has loaded it. In Finder, right-click the folder,"
+                          " choose Compress, and bring in the ZIP that this makes." if studio_system.MAC else ""))
     if not zp.is_file():
         raise StudioError("ZIP not found: " + zip_path)
     dest_root = projects_dir()
     r = {"added": [], "skipped": [], "renamed": [], "failed": []}
     try:
         z = zipfile.ZipFile(zp)
-    except Exception:  # noqa: BLE001 - whatever is wrong with it, it cannot be read
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with it, it cannot be read
+        if studio_system.MAC and isinstance(e, PermissionError):   # the person was asked whether Terminal may see the folder, and said no
+            raise StudioError("Your Mac doesn't let the studio read %s. Allow it in System Settings, Privacy & Security, Files and Folders, for the program that"
+                              " the studio runs in (Terminal). Then try again." % zp.name)
         raise StudioError("This ZIP cannot be opened. Its download may have been cut off, or another program may be using it: " + zp.name)
     with z:
         found, r["left"] = _zip_projects(z)
@@ -1865,7 +1881,7 @@ def import_zip(zip_path):
             raise StudioError("No Claude Design project was found in this ZIP: there is no page (.html) in it."
                               + (" It holds other ZIPs: unpack it and import those one by one." if inner else ""))
 
-        def clean(part):   # a name Windows can hold: ':' would make an alternate data stream, '?*<>|"' fail
+        def clean(part):   # a name Windows can hold (on a Mac and on Linux too, see _as_one): ':' would make an alternate data stream, '?*<>|"' fail
             part = re.sub(r'[<>:"\\|?*\x00-\x1f]', "_", part).rstrip(" .")
             if part.split(".")[0].upper() in WINDOWS_RESERVED:
                 part = "_" + part
@@ -1883,7 +1899,7 @@ def import_zip(zip_path):
             try:
                 plan = [(entry, "/".join(p), "/".join(clean(x) or "_" for x in p if x not in ("", ".", "..")) or "_") for entry, p in files]
                 plan.sort(key=lambda x: x[1] != x[2])   # a file whose own name fits chooses first
-                folders = {x[2][:m.start()].lower() for x in plan for m in re.finditer("/", x[2])}
+                folders = {_as_one(x[2][:m.start()]) for x in plan for m in re.finditer("/", x[2])}
                 saved = _own_names([x[2] for x in plan], folders, r"(?<=[^/])(\.dc)?\.\w+$|$")
                 for (entry, inner, _), rel in zip(plan, saved):
                     out = work / rel
@@ -1899,7 +1915,9 @@ def import_zip(zip_path):
                 replace_file(work, target)
             except Exception as e:  # noqa: BLE001 - whatever is wrong with one project, the others still come in
                 if isinstance(e, PermissionError):
-                    why = "Windows refused access: another program may be using its files, or the projects folder is read-only"
+                    why = studio_system.NAME + " refused access: another program may be using its files, or the projects folder is read-only"
+                elif isinstance(e, OSError) and e.errno == errno.ENAMETOOLONG:
+                    why = "the name of %s is too long for %s; a shorter one helps" % (Path(e.filename or name).name, studio_system.NAME)
                 elif isinstance(e, FileNotFoundError):
                     what = Path(e.filename or "").name
                     why = "the path of %s may be too long for Windows; a shorter name or projects folder helps" % (name if what.startswith(".importing-") else what)
@@ -2293,7 +2311,7 @@ class Handler(BaseHTTPRequestHandler):
     def own_project(self, project):
         """A page that is being pictured reaches its own project only."""
         mine = getattr(self.server, "project", None)
-        if mine and project is not None and str(project).lower() != mine.lower():   # Windows ignores letter case
+        if mine and project is not None and studio_system.as_compared(str(project)) != studio_system.as_compared(mine):
             self.not_while_pictured("A page can't reach another project while its picture is taken.")
 
     def not_while_pictured(self, why):
@@ -2367,7 +2385,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass   # the browser went away mid-answer (a page reloaded); nothing to tell it
         except OSError as e:
-            self.send_json({"error": "Windows could not do that: %s%s" % (e.strerror or e, (" (%s)" % Path(e.filename).name) if getattr(e, "filename", None) else "")}, 400)
+            self.send_json({"error": self.refused_by_the_system(e)}, 400)
         except Exception as e:  # noqa: BLE001 - report anything to the UI
             self.send_json({"error": "%s: %s" % (type(e).__name__, e)}, 500)
 
@@ -2384,12 +2402,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(e)}, e.status)
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass
-        except OSError as e:   # Windows refused (a locked file, a path too long, a folder in the way): say so plainly
+        except OSError as e:   # the system refused (a locked file, a path too long, a folder in the way): say so plainly
             self.drain_body()
-            self.send_json({"error": "Windows could not do that: %s%s" % (e.strerror or e, (" (%s)" % Path(e.filename).name) if getattr(e, "filename", None) else "")}, 400)
+            self.send_json({"error": self.refused_by_the_system(e)}, 400)
         except Exception as e:  # noqa: BLE001
             self.drain_body()
             self.send_json({"error": "%s: %s" % (type(e).__name__, e)}, 500)
+
+    @staticmethod
+    def refused_by_the_system(e):
+        return "%s could not do that: %s%s" % (studio_system.NAME, e.strerror or e, (" (%s)" % Path(e.filename).name) if getattr(e, "filename", None) else "")
 
     def drain_body(self):
         """Read what is left of a POST's body when the answer comes before it was all read (a refusal, a bad header):
@@ -2813,9 +2835,7 @@ class Handler(BaseHTTPRequestHandler):
             exe = studio_engines.find_codex(SETTINGS)
             if not exe:
                 raise StudioError("Codex was not found on this PC.")
-            import subprocess
-            subprocess.Popen(["cmd.exe", "/k", str(exe), "login"], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
-            return self.send_json({"opened": True})
+            return self.sign_in([str(exe), "login"])
         if api == "openwin":
             return self.send_json(open_page_window(project, rel, b.get("query")))
         if api in ("research", "research/stop"):   # web research for a page (studio_research.py)
@@ -2846,11 +2866,7 @@ class Handler(BaseHTTPRequestHandler):
             exe = studio_ai.find_claude(SETTINGS)
             if not exe:
                 raise StudioError("Claude Code was not found on this PC.")
-            # A new console window runs the sign-in; the owner completes it in the browser.
-            import subprocess
-            subprocess.Popen(["cmd.exe", "/k", str(exe), "auth", "login"],
-                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
-            return self.send_json({"opened": True})
+            return self.sign_in([str(exe), "auth", "login"])
         if api == "shutdown":
             threading.Thread(target=lambda: (time.sleep(0.3), HTTPD.shutdown()), daemon=True).start()
             return self.send_json({"stopping": True})
@@ -2862,6 +2878,12 @@ class Handler(BaseHTTPRequestHandler):
         if api == "snapshot":
             return self.send_json({"id": snapshot(project, rel, b.get("label") or "Snapshot")})
         raise StudioError("unknown API " + api, 404)
+
+    def sign_in(self, args):
+        """A program's own sign-in, in a new terminal window; the owner completes it in the browser."""
+        if not studio_system.in_a_terminal(args):
+            raise StudioError("No terminal window could be opened. Open one yourself and run: \"%s\" %s" % (args[0], " ".join(args[1:])))
+        return self.send_json({"opened": True})
 
 
 HTTPD = None
@@ -2879,7 +2901,10 @@ class StudioServer(ThreadingHTTPServer):
         import socket
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        if studio_system.WINDOWS:
+            return super().server_bind()
+        socketserver.TCPServer.server_bind(self)   # without the next step of Python's own: it looks up this computer's name, which a Mac can take half a minute for
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
         # A browser that goes on before its answer has come is no fault: it wrote a screenful of errors into the studio's window
@@ -2954,7 +2979,7 @@ def serve(port, open_browser):
         except StudioError as e:
             print("Phone access could not start:", e)
     if open_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.8, lambda: studio_system.show(studio_render.find_browser(SETTINGS), url)).start()
     try:
         HTTPD.serve_forever()
     except KeyboardInterrupt:

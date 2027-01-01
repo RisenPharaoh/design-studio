@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import studio_system
+
 ROOT = Path(__file__).resolve().parent
 LIBRARY = Path(os.environ.get("STUDIO_SKILLS") or (ROOT / "skills"))   # the tests' sandbox gives its own folder
 # text Claude reads: docs and data, and .html / .css starting files some design skills build from (read as text, never
@@ -100,6 +102,9 @@ def _get(url, timeout=30, raw=False):
             raise SkillError("GitHub refused for now (its limit for requests without sign-in). Try again in an hour.")
         raise SkillError("GitHub answered %s." % e.code)
     except urllib.error.URLError as e:
+        if studio_system.MAC and "CERTIFICATE_VERIFY_FAILED" in str(e.reason):   # Python from python.org comes without them
+            raise SkillError("Python has no certificates on this Mac yet, so it can't check that it talks to GitHub. Open the Python folder in"
+                             " Applications, double-click Install Certificates.command, then try again.")
         raise SkillError("Could not reach GitHub: %s" % e.reason)
     return data if raw else json.loads(data.decode("utf-8"))
 
