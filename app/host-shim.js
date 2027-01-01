@@ -7,6 +7,15 @@
   var project = me.getAttribute('data-project');
   var page = me.getAttribute('data-page');
 
+  // A PDF is printed some time after the page has drawn. What it drew in 3D is gone from the canvas by then, and the PDF had an empty box, unless
+  // the canvas is told to keep it
+  if (/[?&]print=1(&|$)/.test(location.search)) {
+    var drawing = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, how) {
+      return drawing.call(this, kind, /^(experimental-)?webgl/.test(kind) ? Object.assign({}, how, { preserveDrawingBuffer: true }) : how);
+    };
+  }
+
   function post(api, body) {
     return fetch('/api/' + api, {
       method: 'POST',

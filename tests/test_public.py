@@ -1040,6 +1040,16 @@ class T8Paper(unittest.TestCase):
             self.assertEqual(first, last, name)
             self.assertAlmostEqual(first[0], first[1], delta=2, msg=name)
 
+    def test_a_3d_drawing_is_on_the_paper(self):   # there was an empty box in its place
+        import pdf_reader
+        green = bytes((46, 125, 50))
+        for name, how in (("drawn once", "draw();"), ("drawn on and on", "(function on() { draw(); requestAnimationFrame(on); })();")):
+            f = S["projects"] / PROJECT / ("3d, %s.html" % name)
+            f.write_text("<!DOCTYPE html><title>3D</title><h1>CUBE</h1><canvas id='c' width='300' height='200'></canvas><script>const g = document.getElementById('c').getContext('webgl'),"
+                         " draw = () => { g.clearColor(46 / 255, 125 / 255, 50 / 255, 1); g.clear(g.COLOR_BUFFER_BIT); }; %s</script>" % how, encoding="utf-8")
+            pictures = [stream for head, stream in pdf_reader.objects(get_bytes("export/pdf", project=PROJECT, path=f.name)).values() if re.search(r"/Subtype\s*/Image", head) and stream]
+            self.assertTrue([p for p in pictures if p.count(green) > 50000], "%s: %d pictures" % (name, len(pictures)))
+
     def test_a_page_is_measured_in_a_window_of_its_own_size(self):   # with the window's frame, which is not the same on every system
         made = self.printed([("size", "<meta name='studio-preview' content='1100x700'><p id='size'></p><script>onbeforeprint = () => { size.textContent = innerWidth + 'x' + innerHeight; }</script>")])
         self.assertEqual(made["size"]["pages"][0]["words"], "1100x700")
