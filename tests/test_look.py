@@ -876,6 +876,119 @@ class Behaviour(unittest.TestCase):
         b.wait("/Nothing was saved.*Press Quit/.test(document.querySelector('#toasts').textContent)", "what to do")
         self.assertEqual(self.there(project), {"Bigger": (False, [])})
 
+    def test_a_phone_chooses_who_answers(self):   # all it got was "Do that on the PC.", on a page full of buttons
+        address = call("POST", "/api/phone/on", {})["address"]
+        self.addCleanup(call, "POST", "/api/phone/off", {})
+        was = call("GET", "/api/settings")
+        self.addCleanup(call, "POST", "/api/settings", {k: was[k] for k in ("engine", "model")})
+        call("POST", "/api/settings", {"engine": "codex", "model": "claude-opus-5-5"})
+        b = Browser(390, 844)
+        self.addCleanup(b.close)
+        # Claude Code and Codex are ready, and a model of one's own is not set up: what is on this computer doesn't matter
+        for x in (b, self.b):
+            script = x.cmd("Page.addScriptToEvaluateOnNewDocument", source="""(() => { const was = window.fetch;
+          window.fetch = async (u, o) => { if (!/[/]api[/]engine([?]|$)/.test(String(u))) return was(u, o);
+            const s = await (await was('/api/settings')).json(), is = (ready, more) => Object.assign({ available: ready, old: false, note: ready ? 'ready' : 'not set up' }, more);
+            return new Response(JSON.stringify({ 'claude-code': is(true, { path: 'claude', signIn: '"claude" auth login' }), codex: is(true, { installed: true, version: 'codex 1.0' }), 'own-llm': is(!!window.llmReady),
+              api: is(false), queue: is(true), setting: s.engine, chosen: s.engine === 'own-llm' ? 'claude-code' : s.engine, fallback: s.engine === 'own-llm', model: s.model, names: {} })); }; })()""")["identifier"]
+        self.addCleanup(self.b.cmd, "Page.removeScriptToEvaluateOnNewDocument", identifier=script)
+        b.load(address + "/pair?code=" + call("POST", "/api/phone/pair", {})["pairing"]["code"])
+        b.wait("document.body.classList.contains('remote')", "the studio, as a paired phone has it")
+        seg = "[...document.querySelectorAll('.st-seg button')]"
+        chosen = "(%s.find(x => x.classList.contains('on')) || { textContent: '' }).textContent" % seg
+        unseen = "[...document.querySelectorAll(%s)].filter(x => x.offsetParent).map(x => x.outerHTML.slice(0, 90))"
+
+        def press(name, tab="document"):
+            b.js("[...%s.querySelectorAll('button')].find(x => x.textContent.trim() === %s).click()" % (tab, json.dumps(name)))
+
+        def saved(key, want):
+            end = time.time() + 20
+            while time.time() < end and call("GET", "/api/settings")[key] != want:
+                time.sleep(0.1)
+            self.assertEqual(call("GET", "/api/settings")[key], want)
+        press("Settings")
+        b.wait(seg + ".length === 3", "the engines")
+        self.assertEqual(b.js(chosen), "Codex")
+        self.assertEqual(b.js(unseen % "'.st-page input, .st-page select, .st-act, .st-adv, .st-need, .st-more'"), [], "what only the PC may do")
+        self.assertIn("are set there", b.js("[...document.querySelectorAll('.phone-only')].filter(x => x.offsetParent).map(x => x.textContent).join()"))
+        self.assertLessEqual(b.js("Math.max(...[...document.querySelectorAll('.st-page *')].filter(x => x.offsetParent).map(x => x.getBoundingClientRect().right))"), 390, "all of it is on the screen")
+        press("Claude Code", "document.querySelector('.st-seg')")
+        b.wait(chosen + " === 'Claude Code'", "Claude Code is chosen")
+        saved("engine", "claude-code")
+        press("My own LLM", "document.querySelector('.st-seg')")
+        b.wait("/not ready yet. Set it up on the PC first/.test(document.querySelector('#toasts').textContent)", "why not")
+        saved("engine", "claude-code")
+        b.js("window.llmReady = true")   # it is set up on the PC now: no need to load the page again
+        press("My own LLM", "document.querySelector('.st-seg')")
+        saved("engine", "own-llm")
+        b.wait(chosen + " === 'My own LLM'", "it is chosen")
+        press("Claude Code", "document.querySelector('.st-seg')")
+        saved("engine", "claude-code")
+        b.js("window.llmReady = false")
+        b.js("[...document.querySelectorAll('#homeTabs button')].find(x => /Design systems/.test(x.textContent)).click()")
+        b.wait("document.querySelector('.hm-tabhead')", "the design systems")
+        self.assertEqual(b.js(unseen % "'.hm-tabhead button'"), [], "a button that leads to what a phone has not")
+        press("Settings")
+        b.wait(seg + ".length === 3", "the engines")
+        press("Model and checks")
+        b.wait("document.querySelector('.st-card select')", "the models")
+        self.assertEqual(b.js(unseen % "'.st-page input, .st-check, .pc-only'"), [], "what only the PC may do")
+        b.js("(s => { s.value = 'claude-opus-5-6'; s.dispatchEvent(new Event('change')); })(document.querySelector('.st-card select'))")
+        saved("model", "claude-opus-5-6")
+        b.js("document.querySelector('#homeModel').click()")   # the same choice in the bar below
+        press("Haiku 5.5")
+        saved("model", "claude-haiku-5-5")
+        b.wait("document.querySelector('.st-card select').value === 'claude-haiku-5-5'", "it in Settings too")
+        press("AI engine")
+        b.wait(chosen + " === 'Claude Code'", "the engines again")
+        call("POST", "/api/settings", {"engine": "codex"})   # on the PC, while the phone lies on the table
+        b.js("document.dispatchEvent(new Event('visibilitychange'))")
+        b.wait(chosen + " === 'Codex'", "what was chosen on the PC meanwhile")
+        call("POST", "/api/settings", {"engine": "own-llm"})   # one that is not ready can be chosen on the PC: what to do then is not "below" on a phone
+        b.js("document.dispatchEvent(new Event('visibilitychange'))")
+        b.wait(chosen + " === 'My own LLM'", "what was chosen on the PC meanwhile")
+        self.assertIn("Set it up on the PC, then press Check again.", b.js("document.querySelector('.st-now').innerText"))
+        self.assertNotIn("below", b.js("document.querySelector('.st-panel').innerText"))
+        self.b.home()   # the PC itself has all of it, and no word about a phone
+        self.b.js("[...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Settings').click()")
+        self.b.wait("document.querySelectorAll('.st-card').length === 3", "the engines on the PC")
+        self.assertEqual(self.b.js(unseen % "'.phone-only'"), [])
+        self.assertTrue(self.b.js("[...document.querySelectorAll('.st-choose > select, .st-grid, .st-act')].every(x => x.offsetParent)"))
+        self.b.wait(chosen + " === 'My own LLM'", "what the PC itself had")
+        press("Claude Code", "document.querySelector('.st-seg')")   # on the phone, while the PC shows its Settings all the time
+        saved("engine", "claude-code")
+        self.b.wait(chosen + " === 'Claude Code'", "what the phone chose meanwhile", 25)
+        typed = "document.querySelector('.st-panel input[placeholder*=\"Codex\"]')"
+        self.b.js("(i => { i.value = 'a model'; i.dispatchEvent(new Event('input', { bubbles: true })); })(%s)" % typed)
+        press("Codex", "document.querySelector('.st-seg')")
+        saved("engine", "codex")
+        self.b.js("document.dispatchEvent(new Event('visibilitychange'))")
+        self.b.wait("/Codex/.test(document.querySelector('#engineBadge').textContent)", "it in the bar at the top")
+        self.assertEqual(self.b.js(typed + ".value"), "a model", "what is typed and not saved stays")
+        self.b.js("[...document.querySelectorAll('.st-seg button')].find(x => x.textContent === 'Claude Code').click()")   # it looks chosen there still, and works
+        saved("engine", "claude-code")
+        self.b.js("[...document.querySelectorAll('.st-navbtn')].find(x => x.textContent === 'Model and checks').click()")   # the PC saves another setting in the same moment
+        self.b.wait("/Claude Code/.test(document.querySelector('#engineBadge').textContent)", "who answers, in the bar at the top")
+        call("POST", "/api/settings", {"engine": "codex"})
+        self.b.js("(s => { s.value = '2'; s.dispatchEvent(new Event('change')); })(document.querySelector('.st-card .pc-only select'))")
+        self.b.wait("/Codex/.test(document.querySelector('#engineBadge').textContent)", "what was chosen elsewhere", 25)
+        call("POST", "/api/settings", {"engine": "queue", "check_rounds": was["check_rounds"]})
+        b.load("%s/#/p/%s/%s" % (address, quote(PROJECT), quote(PAGE)))
+        line = "(e => e && !e.hidden)(document.querySelector('#askEngine'))"
+        b.wait(line, "the chat's line about the request queue")
+        call("POST", "/api/settings", {"engine": "codex"})
+        b.js("document.dispatchEvent(new Event('visibilitychange'))")
+        b.wait("!" + line, "no such line any more")
+
+    def test_the_one_who_answered_is_named(self):   # it was always "Claude replied"
+        project, b = self.commented(("Bigger", [])), self.b
+        made = call("POST", "/api/ai", {"project": project, "path": PAGE, "instruction": "Hello"})["request"]["id"]
+        b.editor(project=project)
+        b.wait("document.querySelector('#chatLog') && document.querySelector('#chatLog').textContent.includes('Hello')", "the message in the chat")
+        f = S["tmp"] / "projects" / project / ".studio" / "requests" / (made + ".json")
+        f.write_text(json.dumps(dict(json.loads(f.read_text(encoding="utf-8")), status="done", engine="codex", result="Hi.")), encoding="utf-8")
+        b.wait("/Codex replied/.test(document.querySelector('#toasts').textContent)", "who replied", 30)
+
     def test_settings_says_when_claude_code_is_too_old(self):   # it said "Ready", and only the small print said more
         b = self.b
         b.home()

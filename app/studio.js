@@ -1205,7 +1205,7 @@
     const list = S.projects.filter(p => p.isDesignSystem && (!q || p.title.toLowerCase().includes(q))).sort((a, b) => (a.archived ? 1 : 0) - (b.archived ? 1 : 0) || viewedOf(b) - viewedOf(a));
     const using = id => S.projects.filter(p => p.designSystem === id).length;
     box.append(el('div', { class: 'hm-tabhead' }, el('div', { class: 'spacer' }),
-      el('button', { text: 'Import a Claude Design export…', onclick: () => { setIntake(false); $('#importBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#importPath').focus(); } })));
+      el('button', { class: 'pc-only', text: 'Import a Claude Design export…', onclick: () => { setIntake(false); $('#importBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#importPath').focus(); } })));
     if (!list.length) { box.append(el('p', { class: 'hm-empty', text: q ? 'Nothing matches.' : 'No design system yet. Import a Claude Design export that has one.' })); return; }
     if (HOME.view === 'grid') { box.append(el('div', { class: 'grid sheet' }, list.map(p => projCard(p, false)))); return; }
     box.append(el('table', { class: 'hm-table' },
@@ -1357,11 +1357,10 @@
   function showModel(id) {
     id = id || MODELS[0][0];
     $('#homeModelName').textContent = usesClaudeModel() ? modelLabel(id) : engineModelText();
-    const sel = $('#modelSel');
-    if (sel) {
+    for (const sel of [$('#modelSel'), $('#modelSet')].filter(Boolean)) {   // the chat's and the one in Settings
       if (![...sel.options].some(o => o.value === id)) sel.append(el('option', { value: id, text: id }));
       sel.value = id;
-      sel.hidden = !usesClaudeModel();   // the Claude model means nothing to Codex or the owner's own LLM
+      if (sel.id === 'modelSel') sel.hidden = !usesClaudeModel();   // the Claude model means nothing to Codex or the owner's own LLM
     }
   }
   async function chooseModel(id) {
@@ -1386,8 +1385,12 @@
     const ta = $('#askText');   // the chat's box names who answers
     if (ta) ta.placeholder = ta.placeholder.replace(/^Message [^…]*…/, 'Message ' + engineWho() + '…');
     showModel(S.settings && S.settings.model);
+    showQueue();
   }
-  function engineWho() { return !S.engine ? 'Claude' : S.engine.chosen === 'codex' ? 'Codex' : S.engine.chosen === 'own-llm' ? ((S.engine['own-llm'] || {}).label || 'your LLM') : 'Claude'; }
+  function engineWho(key) {   // who answers now, or with a key, who that is
+    key = key || (S.engine && S.engine.chosen);
+    return key === 'codex' ? 'Codex' : key === 'own-llm' ? ((S.engine && S.engine['own-llm'] || {}).label || 'your LLM') : 'Claude';
+  }
   function openSettings(section) {
     if (section) { HOME.settingsSec = section; lsSet('settingsSec', section); }
     HOME.tab = 'settings'; lsSet('tab', 'settings');
@@ -1409,6 +1412,7 @@
         onclick: () => { HOME.settingsSec = sec.id; lsSet('settingsSec', sec.id); renderHomeList(); } })));
     const sec = SETTINGS_SECTIONS.find(s => s.id === HOME.settingsSec);
     const panel = el('section', { class: 'st-panel', 'aria-label': sec.title });
+    if (sec.id === 'engine') panel.addEventListener('input', () => { panel.dataset.typed = '1'; });   // (the other sections save at once)
     box.append(el('div', { class: 'st-page' }, nav, panel));
     sec.render(panel);
   }
@@ -1419,6 +1423,12 @@
     try { S.settings = await api('settings', change); if (msg) toast(msg); return true; } catch (e) { toast(e.message, true); return false; }
   }
   async function pickEngine(key, box) {
+    const ready = () => (S.engine[key] || {}).available;
+    if (onPhone() && !ready()) {   // it may have been set up on the PC since this was drawn
+      toast('Checking ' + ENGINE_NAMES[key] + ' on the PC…');
+      await loadEngine(true);
+      if (!ready()) { rerenderEngine(box); toast(ENGINE_NAMES[key] + ' is not ready yet. Set it up on the PC first.', true); return; }
+    }
     if (!(await saveSettings({ engine: key }))) return;
     await loadEngine(true);
     const st = S.engine[key] || {};
@@ -1445,7 +1455,7 @@
       MAIN_ENGINES.map(k => el('button', { role: 'radio', 'aria-checked': setting === k ? 'true' : 'false',
         class: (setting === k ? 'on' : '') + (setting === 'auto' && E.chosen === k ? ' auto' : ''),
         title: setting === k ? 'In use' : 'Use ' + ENGINE_NAMES[k] + ' for Design Studio',
-        onclick: () => { if (setting !== k) pickEngine(k, box); } },
+        onclick: () => { if (S.engine.setting !== k) pickEngine(k, box); } },   // (what is chosen now: it can be changed on the phone while this is shown)
         el('span', { class: 'st-dot ' + (E[k] && E[k].available ? (E[k].old ? 'wait' : 'ok') : E[k] && E[k].state === 'loading' ? 'wait' : 'no') }), ENGINE_NAMES[k])));
     const other = el('select', { 'aria-label': 'Other ways to reach an AI', onchange: () => { if (other.value) pickEngine(other.value, box); } },
       el('option', { value: '', text: 'Other ways…' }),
@@ -1458,12 +1468,12 @@
     if (E.fallback) {
       now.classList.add('warn');
       now.append(el('b', { text: ENGINE_NAMES[setting] + ' is chosen but not ready' }), ' (' + ((E[setting] || {}).note || 'not ready') + '). ',
-        ENGINE_NAMES[E.chosen] + ' answers your messages until it is. Connect it below, then press Check again.');
+        ENGINE_NAMES[E.chosen] + ' answers your messages until it is. ', el('span', { class: 'pc-only', text: 'Connect it below' }), el('span', { class: 'phone-only', text: 'Set it up on the PC' }), ', then press Check again.');
     } else {
       now.append('In use now: ', el('b', { text: ENGINE_NAMES[E.chosen] }), setting === 'auto' ? ' (Automatic: the first that is ready)' : '', '.');
     }
     if (S.settings._sandbox) now.append(el('span', { class: 'muted', text: ' This is a test studio: choices last only until it stops.' }));
-    box.append(now);
+    box.append(now, el('p', { class: 'small muted phone-only', text: 'On the phone you choose between the AIs that are set up on the PC. Signing in, program paths and your own model\'s address are set there.' }));
     box.append(engineCard('claude-code', box), engineCard('codex', box), engineCard('own-llm', box));
     const more = el('details', { class: 'st-more' }, el('summary', { text: 'Other ways: the Claude API and the request queue' }));
     for (const k of ['api', 'queue']) {
@@ -1491,7 +1501,7 @@
       if (st.signIn) body.append(el('div', { class: 'st-act' },
         el('button', { class: 'primary', text: 'Sign in Claude Code…', onclick: async () => { try { await api('claude-signin', {}); toast('A sign-in window opened. Finish signing in in your browser, then press Check again.'); } catch (e) { toast(e.message, true); } } }),
         el('span', { class: 'small muted' }, 'Once only. Or run it yourself: ', copyCode(st.signIn))));
-      if (!st.path) body.append(el('p', { class: 'small', text: 'Claude Code was not found. Install it from claude.com/claude-code, or give the path of claude' + ending + ' below.' }));
+      if (!st.path) body.append(el('p', { class: 'small pc-only', text: 'Claude Code was not found. Install it from claude.com/claude-code, or give the path of claude' + ending + ' below.' }));
       body.append(pathField('claude_path', 'claude' + ending, st.path, box));
     } else if (key === 'codex') {
       body.append(el('p', { class: 'small', text: 'OpenAI\'s Codex CLI on this PC, signed in with your ChatGPT or OpenAI account. Design Studio drives it as it drives Claude Code: it works in the project folder (only there, with no internet), sees the page before and after, and checks its work.' }));
@@ -1603,8 +1613,8 @@
   }
   function renderChecksSettings(box) {
     const s = S.settings || {};
-    box.append(el('p', { class: 'st-lead', text: 'How the AI is shown its work. These apply to Claude Code, Codex and your own LLM.' }));
-    const model = el('select', { onchange: () => chooseModel(model.value) }, MODELS.map(([id, label]) => el('option', { value: id, text: label })));
+    box.append(el('p', { class: 'st-lead pc-only', text: 'How the AI is shown its work. These apply to Claude Code, Codex and your own LLM.' }));
+    const model = el('select', { id: 'modelSet', onchange: () => chooseModel(model.value) }, MODELS.map(([id, label]) => el('option', { value: id, text: label })));
     model.value = s.model || MODELS[0][0];
     const before = el('input', { type: 'checkbox', checked: s.show_claude_pictures !== false, onchange: () => saveSettings({ show_claude_pictures: before.checked }, 'Saved') });
     const after = el('input', { type: 'checkbox', checked: s.check_after_edit !== false, onchange: () => saveSettings({ check_after_edit: after.checked }, 'Saved') });
@@ -1614,7 +1624,8 @@
       stRow('Claude model', model, 'For Claude Code and the Claude API; the same choice as the chat\'s menu.'),
       el('label', { class: 'st-check' }, before, ' Show the AI the open page before it works.'),
       el('label', { class: 'st-check' }, after, ' Show the AI the page after it changes it, measured and brand-checked, so it fixes what it broke.'),
-      stRow('Pictures of the result per message, at most', rounds, 'Claude Code and Codex look again after each fix, up to this many times.'))));
+      el('div', { class: 'pc-only' }, stRow('Pictures of the result per message, at most', rounds, 'Claude Code and Codex look again after each fix, up to this many times.')),
+      el('p', { class: 'small muted phone-only', text: 'The other settings of this page are changed on the PC.' }))));
   }
   function renderAboutSettings(box) {
     const s = S.settings || {};
@@ -3099,8 +3110,13 @@ html.__studio_text *{cursor:text!important}
       }
       loadChats();
     }
-    // which Claude answers: said once, in a line, only when messages do not go straight to Claude
+    showQueue();
+    renderChatContext();
+    renderChatLog();
+  }
+  function showQueue() {   // which Claude answers: said once, in a line of the chat, only when messages do not go straight to Claude
     const eng = $('#askEngine');
+    if (!eng) return;
     eng.innerHTML = '';
     eng.hidden = !(S.engine && S.engine.chosen === 'queue');
     if (S.engine && S.engine.chosen === 'queue') {
@@ -3109,8 +3125,6 @@ html.__studio_text *{cursor:text!important}
         el('button', { class: 'link', text: 'Copy prompt', title: 'Copy "Apply the Design Studio requests." to say to Claude in the desktop app', onclick: () => { navigator.clipboard.writeText('Apply the Design Studio requests.'); toast('Copied: say it to Claude in the desktop app'); } }),
         el('button', { class: 'link', text: 'Change', onclick: () => { const b = el('div'); renderEngineCard(b); modalOpen('How Claude answers', b); } }));
     }
-    renderChatContext();
-    renderChatLog();
   }
   function saveChatId() { if (S.chatId) localStorage.setItem(chatKey(), S.chatId); else localStorage.removeItem(chatKey()); }
   async function editInstructions() {
@@ -3364,7 +3378,7 @@ html.__studio_text *{cursor:text!important}
       const prev = S.reqSeen[r.id];
       if (prev && prev !== r.status && (r.status === 'done' || r.status === 'error')) {
         if ((r.changed || []).some(c => c.kind !== 'changed')) reloadTree();
-        if (r.status === 'done') toast('Claude replied' + ((r.changed || []).length ? ' and changed ' + r.changed.length + ' file' + (r.changed.length === 1 ? '' : 's') : ''));
+        if (r.status === 'done') toast(engineWho(r.engine).replace(/^your/, 'Your') + ' replied' + ((r.changed || []).length ? ' and changed ' + r.changed.length + ' file' + (r.changed.length === 1 ? '' : 's') : ''));
       }
       S.reqSeen[r.id] = r.status;
     }
@@ -4551,6 +4565,20 @@ html.__studio_text *{cursor:text!important}
     document.body.innerHTML = '<div class="stopped">' + mark + '<h1>Design Studio has stopped.</h1><p>Your work is saved. You can close this window.</p></div>';
   };
   // ------------------------------------------------------------ phone
+  const onPhone = () => document.body.classList.contains('remote');
+  // Another AI may be chosen on the phone while a window is open on the PC, or the other way round: each says who answers, a few seconds later
+  async function followSettings() {
+    const was = S.settings;
+    if (document.hidden || !was || !(S.engine && S.engine.setting)) return;
+    const now = await api('settings').catch(() => null);
+    if (!now || S.settings !== was) return;   // the studio doesn't answer, or something was chosen here meanwhile
+    S.settings = now;
+    if (now.engine === S.engine.setting && now.model === S.engine.model) return;   // as this window shows it (S.settings can be newer: every setting saved here brings all of them)
+    await loadEngine();
+    if (!S.project && HOME.tab === 'settings' && !$('.st-panel[data-typed]')) renderHomeList();   // (what was typed there and not saved stays)
+  }
+  document.addEventListener('visibilitychange', followSettings);
+  setInterval(followSettings, 10000);
   // On the PC, the Phone dialog turns phone access on, shows a one-time pairing code (a QR code and the code to type)
   // and lists the paired phones. On a phone (the studio's phone listener says so), what only the PC may do is hidden,
   // and on a narrow screen the editor shows one part at a time: Designs, Page or Chat.

@@ -921,7 +921,11 @@ body.home #toasts { top: 16px; }
 .phone-list details { margin: 12px 0; }
 .phone-list ul { margin: 6px 0; padding-left: 18px; }
 #phoneBtn { display: inline-flex; align-items: center; gap: 5px; }
-body.remote #phoneBtn, body.remote #quitBtn, body.remote #openWinBtn, body.remote #importBox, body.remote #engineBox, body.remote .hm-empty-sheet .row { display: none !important; }
+body.remote #phoneBtn, body.remote #quitBtn, body.remote #openWinBtn, body.remote #importBox, body.remote .hm-empty-sheet .row,
+body.remote .st-choose > select, body.remote .st-act, body.remote .st-adv, body.remote .st-more, body.remote .st-need, body.remote .st-grid, body.remote .st-keyrow, body.remote .st-check,
+body.remote .pc-only, body:not(.remote) .phone-only { display: none !important; }   /* what sets an AI up is for the PC: studio.py refuses it from a phone */
+body.remote .st-seg button, body.remote .st-use { height: 40px; }   /* for a finger */
+@media (max-width: 359px) { .st-seg button { gap: 5px; padding: 0 8px; } }
 
 /* ---------------------------------------------------------------- the presenter window */
 body.presenter { display: grid; grid-template-columns: 1.55fr 1fr; grid-template-rows: auto 1fr auto; gap: 14px; padding: 16px; overflow: auto; background: var(--ui-table); }

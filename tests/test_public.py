@@ -645,6 +645,24 @@ class T7Phone(unittest.TestCase):
         note = {"project": PROJECT, "path": "from-the-phone.txt", "content": "Saved on the phone."}
         self.assertEqual(ask("/api/file", cookie, "POST", note)[0], 200, "a paired phone can work on designs")
         self.assertEqual(disk(PROJECT, "from-the-phone.txt"), "Saved on the phone.")
+        before = get("settings")
+        self.addCleanup(post, "settings", {k: before[k] for k in ("engine", "model")})
+        for choice in ({"engine": "codex"}, {"engine": "own-llm"}, {"model": "claude-sonnet-5-6"}, {"engine": "claude-code", "model": "claude-haiku-5-5"}):
+            self.assertEqual(ask("/api/settings", cookie, "POST", choice)[0], 200, choice)
+            self.assertEqual({k: get("settings")[k] for k in choice}, choice, "a paired phone chooses who answers")
+        chosen = get("settings")
+        for wrong in ({"engine": "api"}, {"engine": "queue"}, {"engine": "auto"}, {"engine": "nobody"}, {"engine": ["codex"]}, {"engine": None},   # (the API costs money with every message)
+                      {"model": ""}, {"model": 5}, {"model": "--help"}, {"model": "claude-opus-5-6 --help"}, {"model": "claude-opus-5-6\n"}, {"model": "gpt-5"},
+                      {"claude_path": "C:/other.exe"}, {"codex_path": ""}, {"codex_model": "x"}, {"own_llm": {"command": "x"}}, {"rules_files": ["x"]}, {"projects_dir": "x"},
+                      {"port": 1}, {"effort": "low"}, {"check_rounds": 1}, {"check_after_edit": False}, {"_sandbox": False},
+                      {"engine": "codex", "claude_path": "C:/other.exe"}, {"model": "claude-opus-5-6", "effort": "low"}):
+            self.assertEqual(ask("/api/settings", cookie, "POST", wrong)[0], 403, wrong)
+            self.assertEqual(get("settings"), chosen, "nothing of it is saved: %s" % wrong)
+        for odd in (["engine"], "codex", 5):   # no settings at all
+            self.assertEqual(ask("/api/settings", cookie, "POST", odd)[0], 400, odd)
+            self.assertEqual(get("settings"), chosen)
+        self.assertEqual(ask("/api/settings", "", "POST", {"engine": "codex"})[0], 401, "a phone that is not paired")
+        self.assertEqual(ask("/api/settings", "studio_phone=made-up", "POST", {"engine": "codex"})[0], 401, "a key that was never given")
         for api in ("settings", "import", "openwin", "claude-signin", "codex-signin", "engine/key", "engine/test", "engine/start",
                     "report", "phone/on", "phone/off", "phone/pair", "phone/forget", "shutdown"):
             self.assertEqual(ask("/api/" + api, cookie, "POST")[0], 403, api)

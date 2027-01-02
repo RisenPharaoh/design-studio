@@ -2092,15 +2092,27 @@ def import_report(r):
 # Off unless the owner turns it on. Then a second listener answers on the PC's network address (127.0.0.1 in a
 # sandbox, so tests never touch the firewall), and every request there needs the key of a paired phone: a cookie the
 # phone gets by opening a one-time pairing link from the PC (its QR code) or by typing the link's code. Only the PC
-# can turn it on or off, pair or forget phones; a phone cannot change settings, open windows on the PC, start a
-# sign-in there, import from the PC's disk or stop the studio. Phones are kept as hashes of their keys, never the keys.
+# can turn it on or off, pair or forget phones; a phone cannot change settings (but for two choices: phone_choice),
+# open windows on the PC, start a sign-in there, import from the PC's disk or stop the studio. Phones are kept as hashes
+# of their keys, never the keys.
 PHONE_FILE = ROOT / "studio-phone.json"
 PHONE_COOKIE = "studio_phone"
 PHONE_CODE_LIFE = 600
-PHONE_REFUSED = {"settings", "openwin", "claude-signin", "shutdown", "import", "report",   # POST routes a phone may not use
+PHONE_REFUSED = {"openwin", "claude-signin", "shutdown", "import", "report",   # POST routes a phone may not use
                  "codex-signin", "engine/key", "engine/test", "engine/start", "sample"}
+PHONE_ENGINES = ("claude-code", "codex", "own-llm")
 PHONE = {"server": None, "codes": {}, "misses": 0, "state": None}
 _CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L: easy to read off a screen and type
+
+
+def phone_choice(b):
+    """What a paired phone may change in the settings: which of the AIs that are set up on the PC answers, and the Claude model. It can write to
+    whichever is chosen anyway. The rest (programs to run, addresses, files that go along) stays with the PC, and one word of it beside these two
+    refuses the whole request."""
+    fits = {"engine": lambda v: v in PHONE_ENGINES, "model": lambda v: isinstance(v, str) and re.fullmatch(r"claude-[a-z]{1,20}-[0-9]{1,3}(-[0-9]{1,3})?", v)}
+    if not b or not all(k in fits and fits[k](v) for k, v in b.items()):
+        raise StudioError("Do that on the PC.", 403)
+    return b
 
 
 def phone_state():
@@ -2785,6 +2797,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._body_left = max(0, length - counted.n)
             return self.send_json(r)
         b = self.body_json()
+        if not isinstance(b, dict):
+            raise StudioError("bad JSON")
         project, rel = b.get("project"), b.get("path")
         self.own_project(project)
         if api == "report":   # a headless page sending back what it reports (studio_render.dump_dom, when its dump comes back empty)
@@ -2915,6 +2929,8 @@ class Handler(BaseHTTPRequestHandler):
         if api in ("phone/on", "phone/off", "phone/pair", "phone/forget"):
             return self.send_json(phone_action(api, b))
         if api == "settings":
+            if getattr(self.server, "remote", False):
+                b = phone_choice(b)
             allowed = set(DEFAULT_SETTINGS)
             new = {}
             for k, v in b.items():
